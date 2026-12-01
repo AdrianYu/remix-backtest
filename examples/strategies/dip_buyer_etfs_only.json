@@ -1,0 +1,22 @@
+{
+  "schema_version": "0.1",
+  "id": "dip_buyer_etfs_only",
+  "name": "Dip Buyer, ETFs only",
+  "version": 1,
+  "author": "demo",
+  "lineage": { "parent_id": "tech_dip_buyer", "parent_version": 1 },
+  "description": "Remix of Tech Dip Buyer: swaps single stocks for tech ETFs and tightens the stop to -1.5%.",
+  "nodes": [
+    { "id": "universe", "op": "universe.static", "label": "Tech ETFs",
+      "params": { "tickers": ["QQQ", "XLK", "VGT", "SMH"] } },
+    { "id": "close", "op": "source.prices", "label": "Close", "params": { "field": "close" } },
+    { "id": "dips", "op": "signal.consecutive_down", "label": "3 down days", "params": { "days": 3 } },
+    { "id": "exec", "op": "execution.entry_exit", "label": "Trade rules",
+      "params": { "max_positions": 5, "take_profit": 0.04, "stop_loss": -0.015, "fill": "same_close", "slippage_bps": 5, "fractional": true } }
+  ],
+  "edges": [
+    { "source": "universe", "target": "close", "input": "universe" },
+    { "source": "close", "target": "dips", "input": "x" },
+    { "source": "dips", "target": "exec", "input": "entry" }
+  ]
+}

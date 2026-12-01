@@ -1,0 +1,26 @@
+{
+  "schema_version": "0.1",
+  "id": "steady_dividend_etf_rotation",
+  "name": "Steady Dividend ETF Rotation",
+  "version": 1,
+  "author": "dan.builds",
+  "lineage": { "parent_id": null, "parent_version": null },
+  "description": "Each month, holds the 3 dividend ETFs with the strongest 6-month momentum, equally weighted.",
+  "nodes": [
+    { "id": "universe", "op": "universe.static", "label": "Dividend ETFs",
+      "params": { "tickers": ["VYM", "SCHD", "DVY", "HDV", "SPYD", "DGRO"] } },
+    { "id": "close", "op": "source.prices", "label": "Close", "params": { "field": "close" } },
+    { "id": "momentum", "op": "transform.pct_change", "label": "6-month momentum", "params": { "window": 126 } },
+    { "id": "top3", "op": "portfolio.top_n", "label": "Top 3", "params": { "n": 3 } },
+    { "id": "weights", "op": "portfolio.equal_weight", "label": "Equal weight", "params": { "gross": 1.0 } },
+    { "id": "exec", "op": "execution.rebalance", "label": "Monthly rebalance",
+      "params": { "rebalance": "monthly", "fill": "same_close", "slippage_bps": 5, "fractional": true } }
+  ],
+  "edges": [
+    { "source": "universe", "target": "close", "input": "universe" },
+    { "source": "close", "target": "momentum", "input": "x" },
+    { "source": "momentum", "target": "top3", "input": "score" },
+    { "source": "top3", "target": "weights", "input": "selected" },
+    { "source": "weights", "target": "exec", "input": "weights" }
+  ]
+}
