@@ -1,13 +1,12 @@
 """execution.accumulate: recurring purchases."""
 from __future__ import annotations
 
-import math
 from typing import Any
 
 import pandas as pd
 
 from remix_backtest.backtest.rules.schedule import schedule_dates
-from remix_backtest.core import Account, Broker, Clock, Rule
+from remix_backtest.core import Account, Broker, Clock, Rule, priced
 
 
 class Accumulate(Rule):
@@ -29,7 +28,7 @@ class Accumulate(Rule):
         self.buys_waiting: dict[str, float] = dict(carried.get("buys") or {})  # ticker -> dollars, decided at the previous close (next_open fills)
 
     def _buy(self, t: pd.Timestamp, tk: str, dollars: float, px: float) -> None:
-        if math.isnan(px) or px <= 0 or dollars <= 0.005:
+        if not priced(px):
             return
         self.broker.buy(t, tk, px, "scheduled buy", spend=dollars)
 
@@ -38,7 +37,7 @@ class Accumulate(Rule):
             return
         t, opens = self.clock.index[i], self.clock.open(i)
         for tk in self.sells_waiting:
-            if tk in self.account.positions and not math.isnan(opens.get(tk)):
+            if tk in self.account.positions and priced(opens.get(tk)):
                 self.broker.sell(t, tk, opens[tk], "exit: sell signal")
         for tk, dollars in self.buys_waiting.items():
             self._buy(t, tk, dollars, opens.get(tk))
@@ -52,7 +51,7 @@ class Accumulate(Rule):
         if sell is not None and t in sell.index:
             row = sell.loc[t]
             blocked = {tk for tk in row.index if bool(row[tk])}
-        selling = {tk for tk in acct.positions if tk in blocked}
+        selling = [tk for tk in acct.positions if tk in blocked]  # in the order they were bought
         if not day_one and t in self.sched:
             k = 1.0 if sc is None or pd.isna(sc.loc[t]) else min(max(float(sc.loc[t]), 0.0), self.cap)
             deposit = round(self.amount * k, 2)
@@ -62,20 +61,21 @@ class Accumulate(Rule):
         if (day_one or t in self.sched) and t in weights.index:
             row = weights.loc[t].dropna()
             row = row[(row > 0) & ~row.index.isin(list(blocked))]
-            row = row[[not math.isnan(closes.get(tk)) for tk in row.index]]
+            row = row[[priced(closes.get(tk)) for tk in row.index]]
             if row.sum() > 0:
                 targets = {tk: float(w) / float(row.sum()) for tk, w in row.items()}
         if self.p["fill"] == "same_close":
             for tk in sorted(selling):
                 px = closes.get(tk)
-                if not math.isnan(px) and px > 0:
+                if priced(px):
                     broker.sell(t, tk, px, "exit: sell signal")
             budget = acct.cash
             for tk, w in sorted(targets.items(), key=lambda kv: -kv[1]):
                 self._buy(t, tk, budget * w, closes[tk])
         else:
             self.sells_waiting = sorted(selling)
-            budget = acct.cash + sum(broker.penalty.proceeds(acct.positions[tk].qty, closes.get(tk, 0.0)) for tk in selling)
+            # what tomorrow's sales should bring in, at today's closes (at the last price seen, for one with no close today)
+            budget = acct.cash + sum(broker.penalty.proceeds(acct.positions[tk].qty, acct.price_of(tk, closes)) for tk in selling)
             self.buys_waiting = {tk: budget * w for tk, w in targets.items()}
 
     def pending(self) -> dict[str, Any]:

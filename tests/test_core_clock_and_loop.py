@@ -104,6 +104,17 @@ def test_an_empty_clock_has_no_bars():
 
 # ------------------------------------------------------------------ the loop
 
+class Watched(Account):
+    """An account that writes down each time it is shown prices, into the log it is given."""
+
+    log: list | None = None
+
+    def observe(self, prices):
+        if self.log is not None:
+            self.log.append(("observe", prices.get("AAA")))
+        super().observe(prices)
+
+
 class Recorder(Rule):
     """Writes down each turn it is given, with the account's phase and cash at that moment."""
 
@@ -134,10 +145,11 @@ DAY1, DAY2 = pd.Timestamp("2025-03-03"), pd.Timestamp("2025-03-04")
 
 
 def two_days(phases=("open", "close")):
-    """Five bars: three on the first day, two on the second; AAA closes at 10, 10, 11, 12, 12."""
+    """Five bars: three on the first day, two on the second; AAA opens at 9.5, 9.5, 10.5, 11.5, 11.5 and closes at
+    10, 10, 11, 12, 12."""
     idx = pd.DatetimeIndex(["2025-03-03 15:45", "2025-03-03 15:50", "2025-03-03 15:55", "2025-03-04 09:30", "2025-03-04 09:35"])
     close = np.array([[10.0], [10.0], [11.0], [12.0], [12.0]])
-    f = {"open": np.full((5, 1), 10.0), "high": close, "low": close, "close": close}
+    f = {"open": close - 0.5, "high": close, "low": close - 0.5, "close": close}
     return Clock(idx, ["AAA"], f, idx.normalize(), np.array([False, False, True, False, True]), phases)
 
 
@@ -159,6 +171,32 @@ def test_the_loop_gives_each_bar_its_turns_in_order_and_sets_the_phase_for_each(
         ("open", 4, "open"), ("inside", 4, "open"), ("close", 4, True, "close"),
         ("finish", 4),
     ]
+
+
+def test_the_loop_shows_the_account_each_bar_s_opens_before_at_open_and_its_closes_after_at_close():
+    a = Watched(cash=1_000.0)
+    a.positions["AAA"] = Position(qty=2.0, avg_cost=10.0, entry_date=DAY1, peak=10.0)
+    rule = Recorder(a, skip={1})
+    a.log = rule.log
+    run(two_days(), rule, a, 0, 2)
+    assert rule.log == [
+        ("start", 0, 1000.0), ("idle", 0), ("observe", 9.5), ("open", 0, "open"), ("inside", 0, "open"), ("close", 0, False, "close"), ("observe", 10.0),
+        ("idle", 1),                                                          # a skipped bar is not shown its prices
+        ("observe", 10.5), ("open", 2, "open"), ("inside", 2, "open"), ("close", 2, True, "close"), ("observe", 11.0),
+        ("finish", 2),
+    ]
+    assert a.last_px == {"AAA": 11.0}
+
+
+def test_a_bar_with_an_open_and_no_close_leaves_the_holding_valued_at_that_open():
+    clock = two_days()
+    clock.C[2, 0] = NAN                                                       # bar 2 opens at 10.5 and has no close
+    a = holding()
+    marks = []
+    equity = run(clock, Rule(), a, 0, 2, marks=marks)
+    # 1000 + 2 x 10.5 = 1021 at bar 2; contribution (10.5 - 10) x 2 = 1
+    assert marks[-1] == (2, 1021.0) and equity == {DAY1: 1021.0}
+    assert a.contrib == {"AAA": {DAY1: 1.0}} and a.last_px == {"AAA": 10.5}
 
 
 def test_inside_the_day_both_phases_are_bar():

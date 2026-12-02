@@ -7,7 +7,7 @@ from typing import Any
 
 import pandas as pd
 
-from remix_backtest.core import Account, Broker, Clock, Rule
+from remix_backtest.core import Account, Broker, Clock, Rule, priced
 
 OPEN_PARAMS = ("fill", "slippage_bps", "max_positions", "gross", "sizing", "cash_per_trade", "fractional", "exit_next_open", "exit_same_close",
                "gap_below", "gap_above")
@@ -41,14 +41,14 @@ def open_orders(account: Account, broker: Broker, t: pd.Timestamp, opens: Any, p
     if p.get("exit_next_open"):
         for tk, pos in list(account.positions.items()):
             px = float(opens.get(tk, math.nan))
-            if pos.entry_date < t and not math.isnan(px):
+            if pos.entry_date < t and priced(px):
                 broker.sell(t, tk, px, f"exit: next open {px / pos.avg_cost - 1:+.1%}")
     sells = [o for o in waiting if o[1] == "sell"]
     buys = [o for o in waiting if o[1] == "buy"]
     for tk, _, reason in sells:
         if tk in account.positions:
             px = float(opens.get(tk, math.nan))
-            if not math.isnan(px):
+            if priced(px):
                 broker.sell(t, tk, px, reason)
     if buys:
         below = abs(float(p["gap_below"])) if p.get("gap_below") else None
@@ -58,11 +58,11 @@ def open_orders(account: Account, broker: Broker, t: pd.Timestamp, opens: Any, p
             if len(account.positions) >= max_pos or tk in account.positions:
                 continue
             px = float(opens.get(tk, math.nan))
-            if math.isnan(px) or px <= 0:
+            if not priced(px):
                 continue
             if below is not None or above is not None:
                 prev = float(prev_closes.get(tk, math.nan)) if prev_closes is not None else math.nan
-                if math.isnan(prev) or prev <= 0:
+                if not priced(prev):
                     continue  # no previous close to measure the gap from: no trade
                 gap = px / prev - 1.0
                 if (below is not None and gap > -below) or (above is not None and gap < above):
@@ -103,13 +103,13 @@ class EntryExit(Rule):
         if self.exit_same_close:
             for tk, pos in list(acct.positions.items()):
                 px = closes.get(tk)
-                if not math.isnan(px) and px > 0:
+                if priced(px):
                     broker.sell(t, tk, px, f"exit: same-day close {px / pos.avg_cost - 1:+.1%}")
         to_sell: list[tuple[str, str, str]] = []
         for tk, pos in list(acct.positions.items()):
             px = closes.get(tk)
-            if math.isnan(px):
-                continue
+            if not priced(px):
+                continue  # no price today: nothing about this holding can be judged
             ret = px / pos.avg_cost - 1.0
             pos.saw(px)
             from_peak = px / pos.peak - 1.0
@@ -143,7 +143,7 @@ class EntryExit(Rule):
         eq = acct.value(closes)
         for tk, _, reason in to_buy:
             px = closes.get(tk)
-            if math.isnan(px) or len(acct.positions) >= self.max_pos:
+            if not priced(px) or len(acct.positions) >= self.max_pos:
                 continue
             broker.buy(t, tk, px, reason, spend=buy_budget(p, eq, self.cash0))
 

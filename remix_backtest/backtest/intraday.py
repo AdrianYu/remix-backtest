@@ -40,9 +40,13 @@ from remix_backtest.operators import REGISTRY, EvalContext
 from remix_backtest.operators.session import daily_days_needed
 from remix_backtest.schema import DataType, Strategy
 
-INTRADAY_REV = 2  # (a later change added coins, which no stored strategy traded on 5-minute bars: the revision did not move)
+INTRADAY_REV = 3
 """Raise this when a change alters the numbers a 5-minute backtest produces. A card on 5-minute bars records it, and
 is verified again when it differs (Library.reverify_stale), without touching the daily cards.
+3 (Dec 2, 2026): a buy worth less than half a cent is not made; a holding with no close in a bar is valued at the last
+  price seen for it everywhere (its contribution and the open positions as well as the account's value), and that last
+  price includes the bar's own open, so a forced sale at the day's end with no close uses it.
+   (an earlier change added coins, which no stored strategy traded on 5-minute bars: the revision did not move.)
 2 (Nov 17, 2026): on a half day nothing is bought in the day's last bar only to be sold at its close.
 1 (Nov 17, 2026): the first simulator."""
 
@@ -62,8 +66,8 @@ def simulate_intraday(index: pd.DatetimeIndex, fields: dict[str, np.ndarray], ti
     unless the clock says the session has ended; whatever is held then stays held in the returned account.
     `marks` collects (bar, account value at that bar's close) for every bar. `market` "coins": no session and no
     forced sale at the day's end. `start_positions`: what the account already holds at bar `first` (a coin position
-    carried from the day before): [{ticker, qty, avg_cost, peak, entry_date, bars_held}]. What it holds at the end
-    is left in the same form on the returned account as `carry`."""
+    carried from the day before): [{ticker, qty, avg_cost, peak, entry_date, bars_held, price}], `price` being the last
+    price seen for it. What it holds at the end is left in the same form on the returned account as `carry`."""
     clock = Clock.inside_the_day(index, tickers, fields, market, open_ended)
     account = Account(cash=cash0 if start_cash is None else float(start_cash))
     broker = Broker(account, PricePenalty(p["slippage_bps"]), p["fractional"])

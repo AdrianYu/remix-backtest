@@ -6,7 +6,7 @@ import math
 import pandas as pd
 import pytest
 
-from remix_backtest.core import Account, Position
+from remix_backtest.core import Account, Position, priced
 
 D1, D2, D3 = pd.Timestamp("2025-03-03"), pd.Timestamp("2025-03-04"), pd.Timestamp("2025-03-05")
 NAN = float("nan")
@@ -90,19 +90,19 @@ def test_a_quantity_that_is_zero_negative_or_not_a_number_records_nothing(qty):
 
 # ------------------------------------------------------------------ value
 
-def test_value_is_cash_plus_holdings_and_a_missing_zero_or_negative_price_carries_the_last_one():
+def test_value_is_cash_plus_holdings_and_a_missing_zero_or_negative_price_carries_the_last_one_seen():
     a = Account(cash=1_000.0)
     a.record(D1, "AAA", "buy", 10, 50.0, "entry")  # cash 500
     # 500 + 10 x 60 = 1100
     assert a.value({"AAA": 60.0}) == pytest.approx(1100.0)
-    assert a.last_px["AAA"] == 60.0
+    a.observe({"AAA": 60.0})
     for prices in ({}, {"AAA": NAN}, {"AAA": 0.0}, {"AAA": -5.0}, pd.Series({"AAA": NAN})):
         # carried at 60: 500 + 600 = 1100
         assert a.value(prices) == pytest.approx(1100.0)
         assert a.last_px["AAA"] == 60.0
 
 
-def test_a_holding_never_valued_and_without_a_price_is_carried_at_its_cost():
+def test_a_holding_never_seen_and_without_a_price_is_carried_at_its_cost():
     a = Account(cash=1_000.0)
     a.record(D1, "AAA", "buy", 4, 25.0, "entry")  # cash 900
     # 900 + 4 x 25 = 1000
@@ -110,19 +110,61 @@ def test_a_holding_never_valued_and_without_a_price_is_carried_at_its_cost():
     assert "AAA" not in a.last_px
 
 
-def test_valuing_without_remembering_uses_the_prices_but_keeps_the_last_valued_one():
+def test_valuing_changes_nothing():
     a = Account(cash=1_000.0)
     a.record(D1, "AAA", "buy", 10, 50.0, "entry")  # cash 500
-    a.value({"AAA": 60.0})
-    # 500 + 10 x 70 = 1200, but 60 stays the remembered price
-    assert a.value({"AAA": 70.0}, remember=False) == pytest.approx(1200.0)
-    assert a.last_px["AAA"] == 60.0
+    a.observe({"AAA": 60.0})
+    # 500 + 10 x 70 = 1200, and 60 stays the remembered price
+    assert a.value({"AAA": 70.0}) == pytest.approx(1200.0)
+    assert a.last_px == {"AAA": 60.0}
     assert a.value({}) == pytest.approx(1100.0)  # 500 + 10 x 60
     b = Account(cash=1_000.0)
     b.record(D1, "AAA", "buy", 10, 50.0, "entry")
-    b.value({"AAA": 70.0}, remember=False)
+    b.value({"AAA": 70.0})
     assert b.last_px == {}
 
+
+def test_observe_remembers_only_usable_prices_and_only_for_holdings():
+    a = Account(cash=1_000.0)
+    a.record(D1, "AAA", "buy", 1, 50.0, "entry")
+    a.record(D1, "BBB", "buy", 1, 20.0, "entry")
+    a.observe({"AAA": 55.0, "BBB": 21.0, "CCC": 9.0})        # CCC is not held: not remembered
+    assert a.last_px == {"AAA": 55.0, "BBB": 21.0}
+    for bad in (NAN, 0.0, -3.0):
+        a.observe({"AAA": bad})                                # not a usable price: 55 stays
+        assert a.last_px["AAA"] == 55.0
+    a.observe(pd.Series({"AAA": 56.0}))                        # BBB missing from these prices: 21 stays
+    assert a.last_px == {"AAA": 56.0, "BBB": 21.0}
+
+
+def test_price_of_is_the_price_then_the_last_one_seen_then_the_cost():
+    a = Account(cash=1_000.0)
+    a.record(D1, "AAA", "buy", 2, 40.0, "entry")
+    a.record(D1, "AAA", "buy", 2, 50.0, "add")                 # cost (2 x 40 + 2 x 50) / 4 = 45
+    assert a.price_of("AAA", {"AAA": 47.5}) == 47.5
+    for missing in ({}, {"AAA": NAN}, {"AAA": 0.0}, {"AAA": -1.0}):
+        assert a.price_of("AAA", missing) == pytest.approx(45.0)   # never seen: its cost
+    a.observe({"AAA": 48.0})
+    for missing in ({}, {"AAA": NAN}, {"AAA": 0.0}, {"AAA": -1.0}):
+        assert a.price_of("AAA", missing) == 48.0              # the last one seen
+    assert a.price_of("AAA", {"AAA": 46.0}) == 46.0            # a usable price always wins
+
+
+@pytest.mark.parametrize("px, ok", [(1.0, True), (1e-12, True), (0.0, False), (-1.0, False), (NAN, False), (float("inf"), True)])
+def test_priced_accepts_only_a_positive_number(px, ok):
+    assert priced(px) is ok
+
+
+def test_a_ticker_sold_out_forgets_its_remembered_price_and_a_rebuy_does_not_inherit_it():
+    a = Account(cash=1_000.0)
+    a.record(D1, "AAA", "buy", 10, 50.0, "entry")
+    a.observe({"AAA": 80.0})
+    a.record(D2, "AAA", "sell", 10, 80.0, "exit")
+    assert "AAA" not in a.last_px
+    a.record(D3, "AAA", "buy", 1, 30.0, "entry again")
+    # no price today: valued at its new cost, 30, not at the 80 remembered for the earlier holding
+    assert a.price_of("AAA", {}) == 30.0
+    assert a.open_positions(D3, {})[0]["mark_price"] == 30.0
 
 # ------------------------------------------------------------------ dividends and deposits
 
@@ -194,13 +236,10 @@ def test_a_ticker_sold_out_keeps_its_realised_contribution():
     assert a.contrib == {"AAA": {D2: pytest.approx(-50.0)}}
 
 
-@pytest.mark.xfail(strict=True, reason="mark_contribution counts a holding with no close that day as no unrealised profit at all, while value() "
-                                       "carries it at the last price it was valued at, so on a day with a gap the contributions no longer sum "
-                                       "to the account's value minus the money put in")
 def test_contributions_still_sum_to_the_account_value_on_a_day_a_held_ticker_has_no_close():
     a = Account(cash=1_000.0)
     a.record(D1, "AAA", "buy", 10, 50.0, "entry")  # cash 500
-    a.value({"AAA": 60.0})                           # remembered at 60
+    a.observe({"AAA": 60.0})                         # remembered at 60
     gap = {"AAA": NAN}
     v = a.value(gap)                                 # 500 + 10 x 60 = 1100
     a.mark_contribution(D2, gap)
@@ -208,17 +247,16 @@ def test_contributions_still_sum_to_the_account_value_on_a_day_a_held_ticker_has
     assert a.contrib["AAA"][D2] == pytest.approx(v - 1000.0)
 
 
-@pytest.mark.xfail(strict=True, reason="value() treats a zero close as no price and carries the last one, but open_positions and "
-                                       "mark_contribution take a zero close as a real price, marking the whole holding as lost")
 def test_a_zero_close_is_read_as_no_price_by_open_positions_and_contributions_as_it_is_by_value():
     a = Account(cash=1_000.0)
     a.record(D1, "AAA", "buy", 10, 50.0, "entry")
-    a.value({"AAA": 60.0})                           # remembered at 60; value(0) carries it: 500 + 600 = 1100
+    a.observe({"AAA": 60.0})                         # remembered at 60; value(0) carries it: 500 + 600 = 1100
     assert a.value({"AAA": 0.0}) == pytest.approx(1100.0)
     a.mark_contribution(D2, {"AAA": 0.0})
     # held at 60: (60 - 50) x 10 = 100, not (0 - 50) x 10 = -500
     assert a.contrib["AAA"][D2] == pytest.approx(100.0)
-    assert a.open_positions(D2, {"AAA": 0.0})[0]["pnl"] != -500.0
+    mark = a.open_positions(D2, {"AAA": 0.0})[0]
+    assert mark["mark_price"] == 60.0 and mark["pnl"] == 100.0
 
 
 def test_open_positions_lists_each_holding_by_ticker_marked_at_the_close():
@@ -231,11 +269,14 @@ def test_open_positions_lists_each_holding_by_ticker_marked_at_the_close():
                    {"ticker": "ZZZ", "qty": 3, "avg_cost": 20.0, "entry_date": "2025-03-04", "mark_date": "2025-03-05", "mark_price": 18.5, "pnl": -4.5}]
 
 
-def test_open_positions_marks_a_holding_without_a_close_at_its_cost():
+def test_open_positions_marks_a_holding_without_a_close_at_the_last_price_seen_or_its_cost():
     a = Account(cash=1_000.0)
     a.record(D1, "AAA", "buy", 2, 40.0, "entry")
     out = a.open_positions(D2, {})
-    assert out[0]["mark_price"] == 40.0 and out[0]["pnl"] == 0.0
+    assert out[0]["mark_price"] == 40.0 and out[0]["pnl"] == 0.0     # never seen: its cost
+    a.observe({"AAA": 43.0})
+    out = a.open_positions(D2, {"AAA": NAN})
+    assert out[0]["mark_price"] == 43.0 and out[0]["pnl"] == 6.0     # (43 - 40) x 2 = 6
 
 
 def test_attribution_puts_the_largest_total_first_breaks_ties_by_ticker_and_counts_wins():
@@ -285,7 +326,7 @@ def held_account():
     a.record(D2, "AAA", "buy", 2 / 7, 71.123456789, "add")
     a.record(D2, "ZZZ", "sell", 0.1, 35.0, "trim")
     a.pay_dividends(D2, {D2: {"AAA": 0.3}})
-    a.value({"AAA": 72.1234567891, "ZZZ": 34.9876543})
+    a.observe({"AAA": 72.1234567891, "ZZZ": 34.9876543})
     return a
 
 
@@ -317,6 +358,13 @@ def test_a_snapshot_survives_json_and_restores_an_account_that_behaves_identical
     assert a.cash == b.cash and a.trades == b.trades and a.realized == b.realized and a.income == b.income
     assert a.value({}) == b.value({}) and a.value({"AAA": 74.0}) == b.value({"AAA": 74.0})
     assert [(p.qty, p.avg_cost, p.peak) for p in a.positions.values()] == [(p.qty, p.avg_cost, p.peak) for p in b.positions.values()]
+
+
+def test_restore_drops_remembered_prices_of_tickers_not_held():
+    state = {"cash": 10.0, "positions": [{"ticker": "AAA", "qty": 1.0, "avg_cost": 5.0, "entry_date": "2025-03-03", "peak": 5.0}],
+             "last_px": {"AAA": 6.0, "OLD": 99.0}, "realized": {"OLD": 3.0}, "income": {}}
+    b, _ = Account.restore(state, 0.0)
+    assert b.last_px == {"AAA": 6.0} and b.realized == {"OLD": 3.0}
 
 
 def test_a_snapshot_keeps_numbers_unrounded_and_entry_dates_as_days():

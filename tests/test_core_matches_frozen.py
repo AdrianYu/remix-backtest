@@ -2,6 +2,22 @@
 digit, whether it is run whole, carried forward a few days at a time from a saved account, or simulated one session
 at a time as a live five-minute record is.
 
+Since revision 5 (daily) and 3 (five-minute) the engine differs from the frozen simulators on purpose in four places,
+all bugs of theirs, and the comparison steps around exactly those:
+
+- they could make a trade of no money after the cash was spent: a case in which they did is skipped;
+- they valued a holding with no price three different ways: when a case's prices have whole bars missing, the trades
+  and the account's value are compared, and the three views of a holding (with the two summary figures read off
+  the open positions) are not;
+- which price they remembered for a holding depended on the simulator and on whether a buy happened to be waiting:
+  a case whose prices have an open and no close (or the reverse) is skipped;
+- recurring purchases with a sell signal, filled at the next open, lost a day's buys when a holding being sold had no
+  close: with missing bars that style is skipped. Its budget is also added up in a fixed order now (the frozen code
+  used whatever order a set gave), which can move the last digit of a sum, so its saved accounts are not compared
+  digit for digit.
+
+What the frozen simulators got wrong is tested on its own in test_core_by_hand.py and test_core_invariants.py.
+
 The cases are made from seeds (tests/matching.py). The default run is a sample; set REMIX_MATCH_CASES to a larger
 number to run that many of each kind, as was done before the frozen simulators were retired.
 """
@@ -13,7 +29,7 @@ import pytest
 
 from frozen import engine as old_engine
 from frozen import intraday as old_intraday
-from matching import daily_case, exact, intraday_case, same_record
+from matching import daily_case, exact, intraday_case, no_money, same_record, same_trading
 from remix_backtest.backtest import BacktestParams, run_backtest
 from remix_backtest.backtest import intraday as new_intraday
 from remix_backtest.backtest.receipts import ReceiptStore
@@ -36,26 +52,36 @@ def both(case, **more):
     return new, old
 
 
-@pytest.mark.parametrize("seed", range(DAILY))
-def test_a_daily_backtest_gives_the_record_the_old_simulator_gave(seed):
-    case = daily_case(seed)
-    new, old = both(case)
+def check(case, new, old):
+    """The engine's outcome against the frozen simulators', as far as the two are meant to agree (see the top of the file)."""
     assert new[0] == old[0], f"{case}\nnew: {new[1] if new[0] == 'error' else 'ran'}\nold: {old[1] if old[0] == 'error' else 'ran'}"
     if new[0] == "error":
         assert new[1] == old[1], case
-    else:
-        assert same_record(new[1], old[1]) is None, f"{case}\n{same_record(new[1], old[1])}"
+        return
+    if no_money(old[1]):
+        pytest.skip("the frozen simulators made a trade of no money here")
+    same = same_record if case.holes == "none" else same_trading
+    assert same(new[1], old[1]) is None, f"{case}\n{same(new[1], old[1])}"
+
+
+def comparable_case(case):
+    if case.holes == "half":
+        pytest.skip("prices with an open and no close: the frozen simulators remembered a different price")
+    if case.holes != "none" and case.sells_before_buying:
+        pytest.skip("recurring purchases with a sell signal and missing bars: the frozen simulator lost the day's buys")
+    return case
+
+
+@pytest.mark.parametrize("seed", range(DAILY))
+def test_a_daily_backtest_gives_the_record_the_old_simulator_gave(seed):
+    case = comparable_case(daily_case(seed))
+    check(case, *both(case))
 
 
 @pytest.mark.parametrize("seed", range(FIVE_MINUTE))
 def test_a_five_minute_backtest_gives_the_record_the_old_simulator_gave(seed):
-    case = intraday_case(seed)
-    new, old = both(case)
-    assert new[0] == old[0], f"{case}\nnew: {new[1] if new[0] == 'error' else 'ran'}\nold: {old[1] if old[0] == 'error' else 'ran'}"
-    if new[0] == "error":
-        assert new[1] == old[1], case
-    else:
-        assert same_record(new[1], old[1]) is None, f"{case}\n{same_record(new[1], old[1])}"
+    case = comparable_case(intraday_case(seed))
+    check(case, *both(case))
 
 
 def carried(run, case, cuts, handoff=None):
@@ -76,9 +102,15 @@ def carried(run, case, cuts, handoff=None):
 @pytest.mark.parametrize("seed", range(CARRIED))
 def test_a_record_carried_forward_is_the_same_and_each_simulator_reads_the_others_saved_account(seed):
     case = daily_case(seed * 3 + 1)
+    if case.holes != "none":
+        pytest.skip("missing prices: a carried record's contributions differ from the frozen simulators' on purpose")
+    if case.sells_before_buying:
+        pytest.skip("its budget is added up in a fixed order now, which can move the last digit of the saved account")
     whole = outcome(lambda: old_engine.run_backtest(case.strategy, case.provider, case.params, receipts=ReceiptStore(), iterations=1))
     if whole[0] == "error":
         pytest.skip(f"the case does not run: {whole[1]}")
+    if no_money(whole[1]):
+        pytest.skip("the frozen simulators made a trade of no money here")
     days = [e["date"] for e in whole[1]["equity"]]
     rng = __import__("numpy").random.default_rng(seed)
     cuts = sorted({days[int(i)] for i in rng.integers(0, len(days), size=5)} | {days[-1]})
@@ -117,7 +149,9 @@ def sessions(mod, case, cut_last=None):
         open_ended = cut_last is not None and d == days[-1]
         eq, trades, opens, sim = prep.simulate(first, last, p.initial_cash, start_cash=cash, open_ended=open_ended, marks=marks, start_positions=holdings)
         out.append({"day": str(d.date()), "equity": {str(k): float(v) for k, v in eq.items()}, "trades": trades, "open": opens, "cash": sim.cash,
-                    "penalty": sim.penalty, "carry": sim.carry, "marks": [[int(i), float(v)] for i, v in marks]})
+                    "penalty": sim.penalty,
+                    "carry": [{k: v for k, v in h.items() if k != "price"} for h in sim.carry],  # the last price seen: the engine carries it, the frozen code did not
+                    "marks": [[int(i), float(v)] for i, v in marks]})
         cash, holdings = sim.cash, sim.carry
     return out
 
@@ -126,8 +160,12 @@ def sessions(mod, case, cut_last=None):
 @pytest.mark.parametrize("cut_last", [None, 7, 31])
 def test_a_five_minute_record_kept_session_by_session_is_the_same(seed, cut_last):
     case = intraday_case(seed * 2 + 1)
+    if case.holes != "none":
+        pytest.skip("missing prices: the frozen simulator valued and remembered them differently")
     new = outcome(lambda: sessions(new_intraday, case, cut_last))
     old = outcome(lambda: sessions(old_intraday, case, cut_last))
+    if old[0] == "ok" and any(no_money(day) for day in old[1]):
+        pytest.skip("the frozen simulator made a trade of no money here")
     assert new[0] == old[0], f"{case}\nnew: {new[1] if new[0] == 'error' else 'ran'}\nold: {old[1] if old[0] == 'error' else 'ran'}"
     if new[0] == "error":
         assert new[1] == old[1], case

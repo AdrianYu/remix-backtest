@@ -11,10 +11,10 @@ them:
 `run` (loop.py) is the one clock: it walks the bars in order and gives the rule its turn at each bar's open, inside the
 bar, and at its close (clock.py describes a bar).
 """
-from remix_backtest.core.account import Account, Position
+from remix_backtest.core.account import Account, Position, priced
 from remix_backtest.core.broker import Broker, Order, PricePenalty
 from remix_backtest.core.clock import Clock, Quotes
 from remix_backtest.core.instruments import Instrument, instrument
 from remix_backtest.core.loop import Rule, run
 
-__all__ = ["Account", "Broker", "Clock", "Instrument", "Order", "Position", "PricePenalty", "Quotes", "Rule", "instrument", "run"]
+__all__ = ["Account", "Broker", "Clock", "Instrument", "Order", "Position", "PricePenalty", "Quotes", "Rule", "instrument", "priced", "run"]

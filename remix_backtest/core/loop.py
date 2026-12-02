@@ -8,7 +8,8 @@
    it trades at the close.
 
 Before the first bar of a session (and before the first bar simulated, wherever in its session that is), dividends
-due that day are paid. After each bar the account is valued at its closing
+due that day are paid. Every holding remembers the last price seen for it, a bar's open and then its close, and is
+valued at that when a later bar has no price for it. After each bar the account is valued at its closing
 prices; at the last bar of a session that value becomes the day's point on the equity line. A rule that has nothing to
 do on a bar (`idle`) lets the loop pass it by.
 """
@@ -66,12 +67,14 @@ def run(clock: Clock, rule: Rule, account: Account, first: int, last: int, divid
             if marks is not None:
                 marks.append((i, account.cash))
             continue
+        account.observe(clock.open(i))
         account.phase = at_open
         rule.at_open(i)
         rule.inside(i)
         account.phase = at_close
         rule.at_close(i, ends[i])
         closes = clock.close(i)
+        account.observe(closes)
         value = account.value(closes)
         if marks is not None:
             marks.append((i, value))

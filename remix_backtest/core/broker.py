@@ -4,6 +4,8 @@ A rule says what it wants (`Order`); the broker decides what it gets. Today that
 
 - an order fills in full at the price the rule's moment gives (an open, a close, a level inside a bar), provided there
   is a price: a missing, zero or negative price fills nothing;
+- a buy worth less than half a cent is not made: after a buy that spends all the cash, what floating-point arithmetic
+  leaves over is not money;
 - every fill pays the price penalty (`PricePenalty`): a buy pays a little more than the price, a sell receives a
   little less. The dollars it took are kept on the account as their own line.
 
@@ -21,6 +23,10 @@ import pandas as pd
 
 from remix_backtest.core.account import Account
 from remix_backtest.core.instruments import Instrument, instrument
+
+
+MIN_BUY = 0.005
+"""Dollars. A buy worth less than half a cent (which the record would show as $0.00) is not made."""
 
 
 @dataclass(frozen=True)
@@ -90,6 +96,8 @@ class Broker:
                 qty = order.qty
                 if order.within_cash and self.penalty.cost(qty, price) > acct.cash:
                     qty = self.lot(max(acct.cash, 0.0) / paid)
+            if not qty * paid >= MIN_BUY:
+                return False  # nothing to buy it with: what is left after spending all the cash is arithmetic dust, not money
         else:
             pos = acct.positions.get(order.ticker)
             if pos is None:
@@ -98,6 +106,8 @@ class Broker:
             paid = self.penalty.sell(price)
         if not acct.record(when, order.ticker, order.side, qty, paid, order.reason, time=time):
             return False
+        if order.ticker in acct.positions:
+            acct.last_px[order.ticker] = price  # the market price it just traded at is the last price seen for it
         acct.costs["price_penalty"] += self.penalty.taken(qty, price)
         return True
 

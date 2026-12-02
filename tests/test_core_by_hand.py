@@ -396,9 +396,6 @@ def test_a_five_minute_price_that_opens_beyond_the_stop_sells_at_that_open():
 # ---------------------------------------------------------------- a buy with no money left
 
 
-@pytest.mark.xfail(strict=True, reason="suspected bug: after a buy spends all the cash, the float leftover (1.8e-12 dollars "
-                   "here) still 'buys' about 4e-14 shares; that phantom holding is listed as a 0-share trade, counts as a trade "
-                   "and an outcome, and takes a slot, so a later real entry is refused")
 def test_a_buy_with_no_cash_left_is_not_made_and_takes_no_slot():
     # Two slots, each buy may spend 10,000 (fixed_cash), take profit 20%, no penalty.
     # d0: AAA's signal: all 10,000 at 129.06 = 77.483341 shares. Cash: none.
@@ -413,3 +410,129 @@ def test_a_buy_with_no_cash_left_is_not_made_and_takes_no_slot():
     q = 10_000 / 129.06
     assert [(t["date"], t["side"], t["ticker"]) for t in r["trades"]] == [(D[0], "buy", "AAA"), (D[2], "sell", "AAA"), (D[3], "buy", "CCC"), (D[3], "buy", "DDD")]
     assert r["trades"][3]["value"] == round(q * 160 - 10_000, 2) == 2_397.33
+    assert r["trades"][2]["qty"] == 200.0 and r["trades"][3]["qty"] == round((q * 160 - 10_000) / 40, 6)
+    assert r["summary"]["n_trades"] == 4 and {a["ticker"] for a in r["attribution"]} == {"AAA", "CCC", "DDD"}
+    assert equity(r)[-1] == round(q * 160, 2)  # all of it in CCC and DDD, whose prices never move
+
+
+# ---------------------------------------------------------------- holdings with no price on a day
+
+NAN = float("nan")
+
+
+def held_from_d0(close, open_):
+    """100 shares of AAA bought at d0's close of 100, held to the end: its signal is on d0 only, it has no exit, no
+    penalty."""
+    return run(on_signal(["AAA"], max_positions=1, fill="same_close"), HandMade({"AAA": {"open": open_, "close": close, "on": [0]}}))
+
+
+def test_a_holding_with_no_price_in_the_middle_and_on_the_last_day_is_valued_at_its_last_price_seen():
+    # d2 has neither an open nor a close, nor has d11. The last price seen on d2 is d1's close, 104; on d11, d10's
+    # close, 96. So with 100 shares (and no cash):
+    #   equity        d0 10,000  d1 10,400  d2 10,400  d3 10,600 ... d10 9,600  d11 9,600
+    #   contribution  0, 400, 400, 600, -200, 100, -600, -400, -400, -400, -400, -400
+    # and at the end the open position is marked at 96: (96 - 100) x 100 = -400, which is AAA's attribution total.
+    close = [100, 104, NAN, 106, 98, 101, 94, 96, 96, 96, 96, NAN]
+    open_ = [99, 102, NAN, 111, 103, 99, 100, 93, 96, 96, 96, NAN]
+    r = held_from_d0(close, open_)
+    assert equity(r) == [10_000.0, 10_400.0, 10_400.0, 10_600.0, 9_800.0, 10_100.0, 9_400.0] + [9_600.0] * 5
+    assert [pt["pnl"] for pt in r["contribution"]["AAA"]] == [0.0, 400.0, 400.0, 600.0, -200.0, 100.0, -600.0] + [-400.0] * 5
+    assert r["open_positions"] == [{"ticker": "AAA", "qty": 100.0, "avg_cost": 100.0, "entry_date": D[0], "mark_date": D[11],
+                                    "mark_price": 96.0, "pnl": -400.0}]
+    assert r["attribution"][0]["unrealized"] == -400.0 and r["attribution"][0]["total"] == -400.0
+
+
+def test_a_day_with_an_open_and_no_close_values_a_holding_at_that_open():
+    # As above, but d2 and d11 each have an open (105 and 97) and no close. The open is the last price seen:
+    # d2: 100 x 105 = 10,500 (contribution 500); d11: 100 x 97 = 9,700, the position marked at 97, -300.
+    close = [100, 104, NAN, 106, 98, 101, 94, 96, 96, 96, 96, NAN]
+    open_ = [99, 102, 105, 111, 103, 99, 100, 93, 96, 96, 96, 97]
+    r = held_from_d0(close, open_)
+    assert equity(r)[2] == 10_500.0 and equity(r)[11] == 9_700.0
+    assert r["contribution"]["AAA"][2]["pnl"] == 500.0 and r["contribution"]["AAA"][11]["pnl"] == -300.0
+    assert r["open_positions"][0]["mark_price"] == 97.0 and r["open_positions"][0]["pnl"] == -300.0
+    assert r["attribution"][0]["total"] == -300.0
+
+
+def test_a_ticker_bought_again_on_a_day_with_no_close_is_valued_at_that_buys_market_price():
+    # Fills at the next open, 10 bps, one slot, sold after holding 2 days. AAA's signal on d0 and on d4.
+    # d1 open 102: 10000 / 102.102 = 97.941274 shares. Held 2 days at d3's close: sold at d4's open, 103, receiving
+    # 103 x 0.999 = 102.897: cash C = 97.941274 x 102.897 = 10,077.86.
+    # d4's signal: bought at d5's open, 99, paying 99.099: C / 99.099 shares. d5 has no close. The holding is new, so the
+    # last price seen for it is its buy's market price, 99 (not 103 or 106 from the earlier holding): equity on d5 is
+    # C / 99.099 x 99 = C / 1.001 = 10,067.80.
+    close = [100, 104, 112, 106, 98, NAN, 94, 96, 96, 96, 96, 96]
+    r = run(on_signal(["AAA"], max_positions=1, fill="next_open", slippage_bps=10, max_hold_days=2),
+            HandMade({"AAA": {"open": P_OPEN, "close": close, "on": [0, 4]}}))
+    q1 = 10_000 / 102.102
+    c = q1 * 102.897
+    assert brief(r)[:3] == [(D[1], "buy", round(q1, 6), 102.102, 10_000.0, "open"), (D[4], "sell", round(q1, 6), 102.897, round(c, 2), "open"),
+                            (D[5], "buy", round(c / 99.099, 6), 99.099, round(c, 2), "open")]
+    assert equity(r)[4] == round(c, 2) == 10_077.86
+    assert equity(r)[5] == round(c / 1.001, 2) == 10_067.80
+
+
+def test_a_zero_close_is_no_price_and_does_not_trigger_a_stop():
+    # 100 shares bought at d0's close of 100, a 5% stop, no penalty. d2's close is 0: that is no price, so nothing is
+    # judged that day, and the holding is valued at d2's open, 105: 10,500. The stop fires on d6 (94, -6%): sold at 94.
+    close = [100, 104, 0.0, 106, 98, 101, 94, 96, 96, 96, 96, 96]
+    r = run(on_signal(["AAA"], max_positions=1, fill="same_close", stop_loss=-0.05), HandMade({"AAA": {"open": P_OPEN, "close": close, "on": [0]}}))
+    assert brief(r) == [(D[0], "buy", 100.0, 100.0, 10_000.0, "close"), (D[6], "sell", 100.0, 94.0, 9_400.0, "close")]
+    assert r["trades"][1]["reason"] == "exit: stop loss -6.0%"
+    assert equity(r)[2] == 10_500.0
+
+
+def test_a_zero_close_does_not_decide_a_sale_for_the_next_open_either():
+    # The same with fills at the next open, where a stop wrongly triggered by the zero would really sell (at a close
+    # the sale at a price of zero is refused anyway). The signal on d0 buys at d1's open, 102: 10,000 / 102 = 98.039216
+    # shares. The stop is 5% under 102, so 96.90. d2's close of 0 is no price: nothing is decided, and nothing is sold
+    # at d3's open of 111. d4 closes at 98 (-3.9%, held). d6 closes at 94 (-7.8%): sold at d7's open, 93, for
+    # 98.039216 x 93 = 9,117.65.
+    close = [100, 104, 0.0, 106, 98, 101, 94, 96, 96, 96, 96, 96]
+    r = run(on_signal(["AAA"], max_positions=1, fill="next_open", stop_loss=-0.05), HandMade({"AAA": {"open": P_OPEN, "close": close, "on": [0]}}))
+    assert brief(r) == [(D[1], "buy", 98.039216, 102.0, 10_000.0, "open"), (D[7], "sell", 98.039216, 93.0, 9_117.65, "open")]
+    assert r["trades"][1]["reason"] == "exit: stop loss -7.8%"
+
+
+def test_recurring_purchases_at_the_next_open_count_a_holding_being_sold_with_no_close_at_its_last_price_seen():
+    # 1,000 to start, 100 a week, equal parts of AAA and BBB, fills at the next open, no penalty. BBB is always 50.
+    # d0's close decides 500 each: at d1's open AAA 500 / 102 = 4.901961, BBB 500 / 50 = 10.
+    # d5 (Mon Feb 5) is a scheduled day: 100 arrives. AAA's sell signal is on, and AAA has no close that day; its open
+    # was 99, the last price seen. So everything goes to BBB, with a budget of the cash plus what AAA should fetch:
+    # 100 + 4.901961 x 99 = 585.29. d6's open: AAA sold at 100 = 490.20; BBB bought for 585.29 at 50 = 11.705882.
+    # 4.901961 x (100 - 99) = 4.90 is left in cash.
+    a_close = [100, 104, 112, 106, 98, NAN, 94, 96, 96, 96, 96, 96]
+    s = strategy([{"id": "u", "op": "universe.static", "params": {"tickers": ["AAA", "BBB"]}},
+                  {"id": "w", "op": "portfolio.equal_weight", "params": {"gross": 1.0}},
+                  {"id": "v", "op": "source.volume", "params": {}},
+                  {"id": "out", "op": "signal.greater_than", "params": {"threshold": 0.5}},
+                  {"id": "x", "op": "execution.accumulate", "params": {"amount": 100.0, "every": "weekly", "fill": "next_open", "slippage_bps": 0}}],
+                 [{"source": "u", "target": "w", "input": "selected"}, {"source": "w", "target": "x", "input": "weights"},
+                  {"source": "u", "target": "v", "input": "universe"}, {"source": "v", "target": "out", "input": "x"},
+                  {"source": "out", "target": "x", "input": "sell"}])
+    provider = HandMade({"AAA": {"open": P_OPEN, "close": a_close, "on": [5]}, "BBB": {"open": flat(50), "close": flat(50)}})
+    r = run(s, provider, cash=1_000.0)
+    qa = 500 / 102
+    budget = 100 + qa * 99
+    assert brief(r)[:4] == [(D[1], "buy", round(qa, 6), 102.0, 500.0, "open"), (D[1], "buy", 10.0, 50.0, 500.0, "open"),
+                            (D[6], "sell", round(qa, 6), 100.0, round(qa * 100, 2), "open"), (D[6], "buy", round(budget / 50, 6), 50.0, round(budget, 2), "open")]
+    assert round(budget, 2) == 585.29
+    # d5: the new 100 waits, AAA at its last price seen: 100 + 4.901961 x 99 + 10 x 50 = 1,085.29
+    assert equity(r)[5] == round(100 + qa * 99 + 500, 2) == 1_085.29
+    # d6: 4.90 cash + (10 + 11.705882) x 50 = 1,090.20
+    assert equity(r)[6] == round(qa * 100 - qa * 99 + (10 + budget / 50) * 50, 2) == 1_090.20
+
+
+def test_a_five_minute_sale_at_the_end_of_the_day_with_no_close_uses_that_bars_open():
+    # Bought at 10:05's open, 100, no penalty: 100 shares. The day's last bar, 15:55, opens at 101 and has no close.
+    # The forced sale at the end of the day uses the last price seen, that bar's open: 100 x 101 = 10,100.
+    idx, f, entry = one_day_of_bars()
+    i = int(idx.get_loc(pd.Timestamp("2025-03-04 10:00")))
+    entry[i, 0] = True
+    j = int(idx.get_loc(pd.Timestamp("2025-03-04 15:55")))
+    f["open"][j, 0], f["high"][j, 0], f["close"][j, 0] = 101.0, 101.0, NAN
+    eq, trades, opens, acct = five_minutes(idx, f, entry, slippage_bps=0)
+    assert [(t["side"], t["time"], t["qty"], t["price"], t["value"]) for t in trades] == [("buy", "10:05", 100.0, 100.0, 10_000.0),
+                                                                                          ("sell", "16:00", 100.0, 101.0, 10_100.0)]
+    assert trades[1]["reason"] == "exit: end of day +1.0%" and opens == []
+    assert eq.loc["2025-03-04"] == 10_100.0

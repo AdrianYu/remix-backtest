@@ -17,10 +17,12 @@ The code that moves money is in `remix_backtest/core/` (the account, the broker,
 Every backtest, daily or five-minute, in every execution style, moves money through the same three pieces of code (`remix_backtest/core/`). An execution style only decides what to buy and sell; it never changes cash or a holding itself.
 
 - **The instrument** (`instruments.py`) says what a ticker is: a share (a stock or an exchange-traded fund), a coin, a commodity, a currency, a mutual fund, an index or a bond yield, read from the ticker's prefix (`crypto:BTC`, `index:SPX`; no prefix is a share). Everything that can be traded is traded the same way today: in units, paid for in full, in US dollars. An index and a bond yield are numbers, not things one can own: an order to buy one is refused, and the receipt says so in a `NOT_TRADABLE` warning. They can still be read as signals.
-- **The broker** (`broker.py`) turns an order into a trade. An order fills in full, at the price of the moment the rule trades at (an open, a close, a level inside a bar), with the price penalty applied. A missing, zero or negative price fills nothing. A buy is never larger than the cash on hand.
+- **The broker** (`broker.py`) turns an order into a trade. An order fills in full, at the price of the moment the rule trades at (an open, a close, a level inside a bar), with the price penalty applied. A missing, zero or negative price fills nothing. A buy is never larger than the cash on hand, and a buy worth less than half a cent is not made: what floating-point arithmetic leaves over after a buy that spent all the cash is not money.
 - **The account** (`account.py`) holds the cash and the holdings at average cost, and writes down every trade, dividend and deposit, each ticker's realised profit, and the dollars each cost has taken.
 
 One loop (`loop.py`) walks the bars in order and gives the execution style its turn at three moments of each bar, and only there: the open (orders decided on an earlier bar are filled), inside the bar (a stop or a target that rests in the market, five-minute strategies only), and the close (the rule reads what the graph says for this bar, decides, and fills what it trades at the close). Before the first bar of a day, dividends due that day are paid. After each bar the account is valued at its closing prices.
+
+**A holding with no price.** Histories have holes. A holding that has no price on a bar (missing, zero or negative) is valued at the last price seen for it since it was bought: a bar's open counts as seen, then its close, and the market price it was bought at is the first. The account's value, the holding's line in `contribution` and its entry in `open_positions` all use that one price, so a hole never reads as a loss and a recovery, and the three always agree. Nothing about a holding is judged on a bar where it has no close: no stop, no target, no time limit. When a holding is sold out, the price remembered for it is forgotten.
 
 How this code is tested is at the end of this page.
 
@@ -92,7 +94,7 @@ Which days exist is decided by the data provider, before the engine sees the bar
 - `SyntheticProvider` uses business days with no holidays.
 - An investor copy uses the benchmark's calendar, as described above.
 
-On a day the account holds a ticker with no price, the holding is valued at the last price it was valued at (at its cost if it has none yet), so a gap in the data does not read as a loss followed by a recovery.
+On a day the account holds a ticker with no price, the holding is valued at the last price seen for it (see "A holding with no price" above), so a gap in the data does not read as a loss followed by a recovery.
 
 Yearly figures use 252 bars a year, or 365 when the dates include weekends.
 
@@ -268,7 +270,7 @@ A record can be extended one day at a time instead of re-run from its start: `ru
 A record carried forward this way makes exactly the trades and values of one unbroken run over the same period. The code arranges that as follows:
 
 - The graph is evaluated over the whole period every time, as in an unbroken run; only the simulation starts late.
-- The state keeps numbers exactly, not rounded: cash, each holding's shares, average cost, entry date and highest close, the last price each holding was valued at, each ticker's realised profit and dividends so far, and the orders decided for the next open.
+- The state keeps numbers exactly, not rounded: cash, each holding's shares, average cost, entry date and highest close, the last price seen for each holding, each ticker's realised profit and dividends so far, and the orders decided for the next open.
 - Holdings are kept in the order they were bought, because the execution styles go through holdings in that order, and it decides which is sold first.
 - Schedules are taken from the record's whole calendar, not from the days being added: rebalance days, purchase days and the record's "first day" are the record's.
 - For `on_change`, the weights last traded to are part of the state.
@@ -283,10 +285,11 @@ Five-minute strategies cannot be carried this way; `run_backtest` refuses.
 
 `ENGINE_REV` (daily, in `backtest/engine.py`) and `INTRADAY_REV` (five-minute, in `backtest/intraday.py`) are raised when a change alters the numbers a backtest produces. An application that stores results records the revision with each one and computes the result again when it differs. What each revision changed, as the docstrings record it:
 
-`ENGINE_REV`, currently 4:
+`ENGINE_REV`, currently 5:
 
 | Revision | Date | Change |
 |---|---|---|
+| 5 | Dec 2, 2026 | A buy worth less than half a cent is not made (before, the remainder left by a buy that spent all the cash could "buy" a vanishing quantity that took a slot). A holding with no price is valued at the last price seen for it in its contribution and among the open positions too, as it already was in the account's value; a zero price counts as no price there and when exits are judged; the last price seen includes a day's open. Recurring purchases at the next open no longer lose a scheduled day's buys when a holding being sold has no close. |
 | 4 | Nov 17, 2026 | The standard period is the last five years, on prices that reach back to 2016. |
 | 3 | Nov 17, 2026 | Cash dividends are paid into the account on the ex-dividend date and the benchmark reinvests its own, so every return is a total return. |
 | 2 | Nov 16, 2026 | Next-open rotation sells before it buys; rebalance buys are capped by cash; a missing price carries the last one; earnings released after the close count from the next day; yearly figures need three months. |
@@ -295,20 +298,21 @@ A later change added `exit_same_close` (day trades) without raising the revision
 
 `WINDOW_REV` is 4: the revision at which the standard verification period last changed, from one year to five. A result verified before it is verified again on the current period, not on its old one.
 
-`INTRADAY_REV`, currently 2:
+`INTRADAY_REV`, currently 3:
 
 | Revision | Date | Change |
 |---|---|---|
+| 3 | Dec 2, 2026 | A buy worth less than half a cent is not made. A holding with no close in a bar is valued at the last price seen for it everywhere, and that includes the bar's own open, so a forced sale at the day's end with no close uses it. |
 | 2 | Nov 17, 2026 | On a half day, nothing is bought in the day's last bar only to be sold at its close. |
 | 1 | Nov 17, 2026 | The first simulator. |
 
 A later change added coins without raising the revision, because no stored strategy traded coins on five-minute bars.
 
-The simulation core (December 2026) replaced two separate simulators without raising either revision: every record it produces is the one the old code produced, which the tests below check. Three things changed that are not numbers of an existing record: an order to buy an index or a bond yield is refused; a zero or negative price is treated as missing wherever a trade would be made (before, a few paths would have traded at it); and tickers whose contributions are exactly equal are listed in alphabetical order (before, in no fixed order).
+The simulation core (December 2026) replaced two separate simulators. It first reproduced their records to the last digit; revisions 5 and 3 then fixed what the comparison and the new tests had found wrong in the old code. Three more things changed that are not numbers of an existing record: an order to buy an index or a bond yield is refused; a zero or negative price is treated as missing wherever a trade would be made (before, a few paths would have traded at it); and tickers whose contributions are exactly equal are listed in alphabetical order (before, in no fixed order).
 
 ## How the simulation is tested
 
-- **Against the code it replaced.** The two simulators as they stood before the core are kept whole in `tests/frozen/`. `tests/test_core_matches_frozen.py` builds strategies, price histories with holes in them, dividends and periods from seeds, runs each through both, and requires the same record to the last digit: whole, carried forward a few days at a time (each side also starting from the account the other saved), and one five-minute session at a time as a live record is kept. Set `REMIX_MATCH_CASES` to run more cases than the default sample.
+- **Against the code it replaced.** The two simulators as they stood before the core are kept whole in `tests/frozen/`. `tests/test_core_matches_frozen.py` builds strategies, price histories with holes in them, dividends and periods from seeds, runs each through both, and requires the same record to the last digit: whole, carried forward a few days at a time (each side also starting from the account the other saved), and one five-minute session at a time as a live record is kept. Where revisions 5 and 3 differ from the old code on purpose, the comparison steps around exactly that and says so at the top of the file: cases in which the old code traded with no money are skipped, and with missing prices only the trades and the account's value are compared. Set `REMIX_MATCH_CASES` to run more cases than the default sample.
 - **By hand.** `tests/test_core_by_hand.py` holds small scenarios whose every trade and value is worked out in comments; `tests/test_core_account.py`, `test_core_broker.py`, `test_core_instrument.py` and `test_core_clock_and_loop.py` do the same for each piece of the core.
 - **By what must always be true.** `tests/test_core_invariants.py` replays each record's trades in a separate ledger and checks, among other things, that cash never goes below zero, that nothing is sold that is not held, that each day's value is cash plus holdings at that day's prices, and that the tickers' contributions add up to the profit.
 - **Against formulas.** `tests/test_core_against_formulas.py` compares three strategies simple enough to have a closed form with that form.
@@ -323,10 +327,6 @@ These are stated in the code:
 - The "second half alone" check is not out-of-sample evidence. There is no parameter-sensitivity check yet.
 - Daily stops and targets are checked on closing prices only.
 - In a five-minute bar that holds both a stop and a target, the stop is assumed to come first.
-- A buy can be made with no money. After a buy that spends all the cash, a remainder far below a cent (floating-point dust) can still "buy" a vanishing quantity when another buy is due and a slot is free. The record then lists a trade of 0 shares, and under `execution.entry_exit` that holding takes a slot, so a later real buy can be refused. It needs free slots and no cash at the same time (`sizing: fixed_cash` above the cash per slot, for one). The tests that show it are marked as expected failures (`tests/test_core_by_hand.py`, `tests/test_core_invariants.py`).
-- A holding with no closing price on a day is treated three ways. The account's value carries the last price it was valued at. Its line in `contribution` counts no unrealised profit that day, so the contributions do not add up to the profit on that day. `open_positions` marks it at its cost when the day is the last one. A closing price of zero is carried over by the value, and taken at face value by the other two. Expected failures in `tests/test_core_account.py` show it.
-- Under `execution.accumulate` with fills at the next open, a holding that is being sold and has no closing price on a scheduled day makes that day's budget undefined, so nothing is bought on it (and with `fractional: false` the run stops with an error).
-- A daily strategy that values the account at an open remembers those opening prices as the last ones each holding was valued at; a five-minute strategy does not. The two differ only when a bar has an open and no close.
 - There is no dependable five-minute volume for coins, so volume-based rules are refused for them.
 - A copy of an investor's filings is always a few months behind, and holds only the US-listed shares it can map.
 - The node cache is held in memory, per process.

@@ -7,13 +7,17 @@ paid, as its own line.
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
 
 NAN = float("nan")
+
+
+def priced(price: float) -> bool:
+    """Is this a price something can be valued or traded at? A missing, zero or negative one is not."""
+    return price == price and price > 0
 
 
 @dataclass
@@ -53,18 +57,28 @@ class Account:
 
     # ---------------------------------------------------------------- value
 
-    def value(self, prices: Any, remember: bool = True) -> float:
-        """Cash plus every holding at `prices` (anything with `.get(ticker, default)`). A holding with no price is
-        carried at the last price it was valued at (its cost when there is none yet), so a gap in the data never reads
-        as a loss and a recovery. `remember`: these prices become the last ones each holding was valued at."""
+    def observe(self, prices: Any) -> None:
+        """These prices (a bar's opens, or its closes) have been seen: each holding that has one remembers it as its
+        last price."""
+        for t in self.positions:
+            px = float(prices.get(t, NAN))
+            if priced(px):
+                self.last_px[t] = px
+
+    def price_of(self, ticker: str, prices: Any) -> float:
+        """What a holding is valued at: its price in `prices` (anything with `.get(ticker, default)`), or, when it has
+        none there (missing, zero or negative), the last price seen for it since it was bought (the price it was bought
+        at, to begin with), or its cost when the account was not told one. One
+        rule, used for the account's value, each ticker's contribution and the open positions, so a gap in the data
+        never reads as a loss and a recovery, and the three always agree."""
+        px = float(prices.get(ticker, NAN))
+        return px if priced(px) else self.last_px.get(ticker, self.positions[ticker].avg_cost)
+
+    def value(self, prices: Any) -> float:
+        """Cash plus every holding at `prices` (see `price_of`)."""
         total = self.cash
         for t, p in self.positions.items():
-            px = float(prices.get(t, NAN))
-            if math.isnan(px) or px <= 0:
-                px = self.last_px.get(t, p.avg_cost)
-            elif remember:
-                self.last_px[t] = px
-            total += p.qty * px
+            total += p.qty * self.price_of(t, prices)
         return total
 
     # ---------------------------------------------------------------- what changes it
@@ -93,6 +107,7 @@ class Account:
             pos.qty -= qty
             if pos.qty <= 1e-9:
                 del self.positions[ticker]
+                self.last_px.pop(ticker, None)  # a price remembered for a holding is not kept for the next time it is held
             self.cash += value
         self.trades.append({
             "date": str(date.date()), "ticker": ticker, "side": side, "qty": round(qty, 6),
@@ -134,9 +149,7 @@ class Account:
             unreal = 0.0
             pos = self.positions.get(tk)
             if pos is not None:
-                px = float(closes.get(tk, NAN))
-                if not math.isnan(px):
-                    unreal = (px - pos.avg_cost) * pos.qty
+                unreal = (self.price_of(tk, closes) - pos.avg_cost) * pos.qty
             self.contrib.setdefault(tk, {})[date] = self.realized.get(tk, 0.0) + unreal + self.income.get(tk, 0.0)
 
     def open_positions(self, date: pd.Timestamp, closes: Any) -> list[dict[str, Any]]:
@@ -144,9 +157,7 @@ class Account:
         hiding a losing holding behind an all-winning trade list."""
         out = []
         for tk, pos in sorted(self.positions.items()):
-            px = float(closes.get(tk, NAN))
-            if math.isnan(px):
-                px = pos.avg_cost
+            px = self.price_of(tk, closes)
             out.append({"ticker": tk, "qty": round(pos.qty, 6), "avg_cost": round(pos.avg_cost, 4), "entry_date": str(pos.entry_date.date()),
                         "mark_date": str(date.date()), "mark_price": round(px, 4), "pnl": round((px - pos.avg_cost) * pos.qty, 2)})
         return out
@@ -178,7 +189,7 @@ class Account:
         acct = cls(cash=float(state["cash"]))
         for h in state.get("positions") or []:
             acct.positions[h["ticker"]] = Position(qty=float(h["qty"]), avg_cost=float(h["avg_cost"]), entry_date=pd.Timestamp(h["entry_date"]), peak=float(h["peak"]))
-        acct.last_px = {k: float(v) for k, v in (state.get("last_px") or {}).items()}
+        acct.last_px = {k: float(v) for k, v in (state.get("last_px") or {}).items() if k in acct.positions}
         acct.realized = {k: float(v) for k, v in (state.get("realized") or {}).items()}
         acct.income = {k: float(v) for k, v in (state.get("income") or {}).items()}
         return acct, dict(state.get("pending") or {})

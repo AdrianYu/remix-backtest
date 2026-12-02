@@ -44,9 +44,14 @@ class BacktestParams:
     benchmark: str | None = "SPY"
 
 
-ENGINE_REV = 4
+ENGINE_REV = 5
 """Raise this when a change alters the numbers a backtest produces. A published card records the revision that verified
 it, and the library verifies it again, on the same period, when the two differ (Library.reverify_stale).
+5 (Dec 2, 2026): a buy worth less than half a cent is not made (after a buy that spent all the cash, the arithmetic's
+  remainder used to "buy" a vanishing quantity that took a slot); a holding with no price on a day is valued at the last
+  price seen for it in its contribution and among the open positions too, as it already was in the account's value, and
+  a zero price counts as no price there and when exits are judged; the last price seen includes a day's open; recurring
+  purchases at the next open no longer lose a scheduled day's buys when a holding being sold has no close.
    (a later change added exit_same_close, day trades; an option no stored strategy used, so the revision did not move.)
 4 (Nov 17, 2026): the standard period is the last five years, on prices that reach back to 2016.
 3 (Nov 17, 2026): cash dividends are paid into the account on the ex-dividend date and the benchmark
@@ -398,6 +403,7 @@ def apply_open_orders(cash: float, holdings: list[dict[str, Any]], pending_order
     for o in holdings:
         account.positions[o["ticker"]] = Position(qty=float(o["qty"]), avg_cost=float(o["avg_cost"]), entry_date=pd.Timestamp(o["entry_date"]),
                                                   peak=float(o["mark_price"]))
+        account.last_px[o["ticker"]] = float(o["mark_price"])  # the price the record last valued it at
     p = pending_orders["params"]
     orders = [(o["ticker"], o["side"], o["reason"]) for o in pending_orders.get("orders") or []]
     open_orders(account, Broker(account, PricePenalty(p["slippage_bps"]), p["fractional"]), pd.Timestamp(day), pd.Series(opens, dtype=float),

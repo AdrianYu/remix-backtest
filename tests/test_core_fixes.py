@@ -1,6 +1,6 @@
 """Behaviours that came with the simulation core, checked through whole backtests: an index is never bought, a data
 source that fails to give dividends is reported, every receipt says how it was made and what the price penalty took,
-and a five-minute holding with no closing price on the day's last bar is sold at the last close it was valued at."""
+and a five-minute holding with no closing price on the day's last bar is sold at the last price seen for it, an open included."""
 import numpy as np
 import pandas as pd
 import pytest
@@ -194,33 +194,36 @@ def simulate(idx, f, entry, tickers, **x):
     return simulate_intraday(idx, f, tickers, entry, None, p, 10_000.0, 0, len(idx) - 1)
 
 
-def test_a_holding_without_a_close_on_the_last_bar_is_sold_at_its_last_close_not_that_bar_s_open():
+def test_a_holding_without_a_close_on_the_last_bar_is_sold_at_that_bar_s_open_the_last_price_seen():
     idx, f, entry = one_day()
     entry[0, 0] = True                          # bought at the 09:35 open, at 100
-    f["close"][76, 0] = 102.0                   # 15:50 closes at 102: the last price the holding is valued at
+    f["close"][76, 0] = 102.0                   # 15:50 closes at 102
     f["high"][76, 0] = 102.0
     for k in ("open", "high", "low"):
         f[k][77, 0] = 105.0                     # 15:55 opens at 105 ...
-    f["close"][77, 0] = np.nan                  # ... and has no close
+    f["close"][77, 0] = np.nan                  # ... and has no close: 105 is the last price seen
     _, trades, _, acct = simulate(idx, f, entry, ["AAA"])
     sell = [t for t in trades if t["side"] == "sell"]
-    # 100 shares bought at 100 (10000 / 100); sold at 102: profit (102 - 100) x 100 = 200
-    assert sell == [{"date": "2025-03-03", "ticker": "AAA", "side": "sell", "qty": 100.0, "price": 102.0, "value": 10200.0,
-                     "reason": "exit: end of day +2.0%", "at": "bar", "pnl": 200.0, "time": "16:00"}]
-    assert acct.cash == pytest.approx(10_200.0) and acct.positions == {}
+    # 100 shares bought at 100 (10000 / 100); sold at 105: value 10500, profit (105 - 100) x 100 = 500
+    assert sell == [{"date": "2025-03-03", "ticker": "AAA", "side": "sell", "qty": 100.0, "price": 105.0, "value": 10500.0,
+                     "reason": "exit: end of day +5.0%", "at": "bar", "pnl": 500.0, "time": "16:00"}]
+    assert acct.cash == pytest.approx(10_500.0) and acct.positions == {}
 
 
-def test_valuing_a_holding_at_a_five_minute_open_does_not_change_the_price_it_is_sold_at_when_the_close_is_missing():
+def test_a_holding_with_no_price_at_all_on_the_last_bar_is_sold_at_the_open_of_an_earlier_bar_without_a_close():
     idx, f, entry = one_day(2)
     entry[0, 0] = True                          # AAA bought at the 09:35 open, at 100
-    entry[75, 1] = True                         # BBB decided at 15:45, bought at the 15:50 open: the account is valued at that open
-    f["close"][75, 0] = 101.0                   # 15:45: AAA's last close
-    f["open"][76, 0] = 103.0                    # 15:50: AAA opens at 103 (seen when sizing BBB's buy) and has no close
+    entry[75, 1] = True                         # BBB decided at 15:45, bought at the 15:50 open
+    f["close"][75, 0] = 101.0                   # 15:45: AAA closes at 101
+    f["open"][76, 0] = 103.0                    # 15:50: AAA opens at 103 and has no close
     f["close"][76, 0] = np.nan
-    f["open"][77, 0] = 105.0                    # 15:55: opens at 105, no close
-    f["close"][77, 0] = np.nan
-    _, trades, _, _ = simulate(idx, f, entry, ["AAA", "BBB"], max_positions=2, no_entries_after="16:00")
+    for k in ("open", "high", "low", "close"):
+        f[k][77, 0] = np.nan                    # 15:55: no price for AAA at all
+    _, trades, _, acct = simulate(idx, f, entry, ["AAA", "BBB"], max_positions=2, no_entries_after="16:00")
     assert [t["ticker"] for t in trades if t["side"] == "buy"] == ["AAA", "BBB"]
+    # BBB's slice at the 15:50 open: (cash 5000 + 50 x 103) / 2 = 5075, cut to the 5000 of cash: 50 shares at 100
+    assert [t["qty"] for t in trades if t["ticker"] == "BBB" and t["side"] == "buy"] == [50.0]
     aaa = [t for t in trades if t["side"] == "sell" and t["ticker"] == "AAA"]
-    # AAA: 10000 / 2 / 100 = 50 shares at 100; sold at its last close, 101: profit (101 - 100) x 50 = 50
-    assert len(aaa) == 1 and aaa[0]["price"] == 101.0 and aaa[0]["pnl"] == 50.0 and aaa[0]["time"] == "16:00"
+    # AAA: 10000 / 2 / 100 = 50 shares at 100; sold at 103, the last price seen: profit (103 - 100) x 50 = 150
+    assert len(aaa) == 1 and aaa[0]["price"] == 103.0 and aaa[0]["pnl"] == 150.0 and aaa[0]["time"] == "16:00"
+    assert acct.positions == {}

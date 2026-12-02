@@ -7,7 +7,7 @@ from typing import Any
 import pandas as pd
 
 from remix_backtest.backtest.rules.schedule import rebalance_dates
-from remix_backtest.core import Account, Broker, Clock, Rule
+from remix_backtest.core import Account, Broker, Clock, Rule, priced
 
 MIN_REBALANCE_FRAC = 0.001  # a rebalance trade worth under 0.1% of the portfolio is drift, not a decision: skipped
 
@@ -40,11 +40,11 @@ class Rebalance(Rule):
         # sells first to free cash: holdings that left the targets, then holdings that shrink
         for tk in [k for k in acct.positions if k not in targets or targets[k] == 0]:
             px = opens.get(tk)
-            if not math.isnan(px) and px > 0:
+            if priced(px):
                 broker.sell(t, tk, px, "rebalance: removed")
         for tk, w in sorted(targets.items(), key=lambda kv: kv[1]):
             px = opens.get(tk)
-            if math.isnan(px) or px <= 0:
+            if not priced(px):
                 continue
             cur = acct.positions.get(tk)
             delta = broker.lot(eq_open * w / px) - (cur.qty if cur else 0.0)
@@ -52,7 +52,7 @@ class Rebalance(Rule):
                 broker.sell(t, tk, px, f"rebalance to {w:.1%}", qty=-delta)
         for tk, w in sorted(targets.items(), key=lambda kv: -kv[1]):
             px = opens.get(tk)
-            if math.isnan(px) or px <= 0:
+            if not priced(px):
                 continue
             cur = acct.positions.get(tk)
             delta = broker.lot(eq_open * w / px) - (cur.qty if cur else 0.0)
@@ -82,12 +82,12 @@ class Rebalance(Rule):
         eq = acct.value(closes)
         for tk in [k for k in acct.positions if k not in row.index]:
             px = closes.get(tk)
-            if not math.isnan(px) and px > 0:
+            if priced(px):
                 broker.sell(t, tk, px, "rebalance: removed")
         buys: list[tuple[str, float, float, float]] = []
         for tk, w in row.items():
             px = closes.get(tk)
-            if math.isnan(px) or px <= 0:
+            if not priced(px):
                 continue
             cur_qty = acct.positions[tk].qty if tk in acct.positions else 0.0
             delta = broker.lot(eq * float(w) / px) - cur_qty

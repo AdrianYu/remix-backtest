@@ -9,7 +9,7 @@ from remix_backtest.explain import describe
 from remix_backtest.graph import ValidationError, validate
 from remix_backtest.schema import Strategy
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 
 def build_info() -> dict[str, str | None]:

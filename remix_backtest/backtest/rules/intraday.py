@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from remix_backtest.backtest.rules.entry_exit import buy_budget
-from remix_backtest.core import Account, Broker, Clock, Position, Rule
+from remix_backtest.core import Account, Broker, Clock, Position, Rule, priced
 from remix_backtest.data.intraday import BAR_MINUTES, parse_clock
 
 
@@ -28,8 +28,9 @@ class Intraday(Rule):
       across days, until one of its exits. An order decided on a day's last bar is dropped like any other day's.
 
     `start_positions`: what the account already holds at bar `first` (a coin position carried from the day before):
-    [{ticker, qty, avg_cost, peak, entry_date, bars_held}]. What it holds at the end is left in the same form on the
-    account as `carry`."""
+    [{ticker, qty, avg_cost, peak, entry_date, bars_held, price}], `price` being the last price seen for it (optional:
+    without it the holding is valued at its cost until a bar has a price for it). What it holds at the end is left in
+    the same form on the account as `carry`."""
 
     def __init__(self, clock: Clock, account: Account, broker: Broker, entry: np.ndarray, exit_: np.ndarray | None, p: dict[str, Any], cash0: float,
                  first: int, start_positions: list[dict[str, Any]] | None = None) -> None:
@@ -53,6 +54,8 @@ class Intraday(Rule):
                 account.positions[h["ticker"]] = Position(qty=float(h["qty"]), avg_cost=float(h["avg_cost"]), entry_date=pd.Timestamp(h["entry_date"]),
                                                           peak=float(h.get("peak") or h["avg_cost"]))
                 self.held[self.tickers.index(h["ticker"])] = first - int(h.get("bars_held") or 0)
+                if h.get("price") is not None and priced(float(h["price"])):
+                    account.last_px[h["ticker"]] = float(h["price"])
         self.sells_waiting: list[tuple[int, str]] = []
         self.buys_waiting: list[int] = []
         self.bought_today = [0] * self.n_tk
@@ -76,13 +79,13 @@ class Intraday(Rule):
         O = clock.O
         for j, reason in self.sells_waiting:
             px = float(O[i, j])
-            if j in held and px == px:
+            if j in held and priced(px):
                 self._sell(i, j, px, reason, m)
         if self.buys_waiting:
-            budget = buy_budget(self.p, self.account.value(clock.open(i), remember=False), self.cash0)
+            budget = buy_budget(self.p, self.account.value(clock.open(i)), self.cash0)
             for j in self.buys_waiting:
                 px = float(O[i, j])
-                if j in held or len(held) >= self.max_pos or px != px or px <= 0:
+                if j in held or len(held) >= self.max_pos or not priced(px):
                     continue
                 if self.broker.buy(clock.index[i], self.tickers[j], px, "entry: signal true", spend=budget, time=clock_text(m)):
                     held[j] = i
@@ -128,7 +131,7 @@ class Intraday(Rule):
             for j in list(held):
                 px = float(closes[j])
                 pos = acct.positions[self.tickers[j]]
-                if px != px or px <= 0:
+                if not priced(px):  # no close to sell at: the last price seen for it
                     px = acct.last_px.get(self.tickers[j], pos.avg_cost)
                 self._sell(i, j, px, f"exit: end of day {px / pos.avg_cost - 1:+.1%}", m + BAR_MINUTES)
             return
@@ -152,4 +155,5 @@ class Intraday(Rule):
         acct, tickers = self.account, self.tickers
         acct.carry = [{"ticker": tickers[j], "qty": round(acct.positions[tickers[j]].qty, 8), "avg_cost": round(acct.positions[tickers[j]].avg_cost, 6),
                        "peak": round(acct.positions[tickers[j]].peak, 6), "entry_date": str(acct.positions[tickers[j]].entry_date.date()),
-                       "bars_held": last - since + 1} for j, since in sorted(self.held.items())]
+                       "bars_held": last - since + 1,
+                       **({"price": round(acct.last_px[tickers[j]], 6)} if tickers[j] in acct.last_px else {})} for j, since in sorted(self.held.items())]

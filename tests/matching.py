@@ -106,6 +106,20 @@ class Case:
     def __str__(self) -> str:
         return self.name
 
+    @property
+    def holes(self) -> str:
+        """What is missing from this case's prices: "none"; "whole" (some bars are missing altogether); or "half" (some
+        bars have an open and no close, or the other way round)."""
+        if getattr(self.provider, "half", 0.0):
+            return "half"
+        return "whole" if getattr(self.provider, "gaps", 0.0) else "none"
+
+    @property
+    def sells_before_buying(self) -> bool:
+        """Recurring purchases at the next open with a sell signal: the one style whose budget adds up several sales."""
+        x = self.strategy.node_map()["x"]
+        return x.op == "execution.accumulate" and x.params.get("fill") == "next_open" and "weak" in self.strategy.node_map()
+
 
 def _pick(rng, choices):
     return choices[int(rng.integers(len(choices)))]
@@ -302,6 +316,28 @@ def same_record(new: dict[str, Any], old: dict[str, Any]) -> str | None:
     return difference(comparable(new), comparable(old))
 
 
+TRADING = ("params", "summary", "equity", "cash_flows", "dividends", "trades", "pending_orders", "warnings", "robustness")
+"""The parts of a record that say what was traded and what the account was worth."""
+
+
+def same_trading(new: dict[str, Any], old: dict[str, Any]) -> str | None:
+    """`same_record` on the trades and the account's value alone, leaving out the three views of a holding with no price
+    (each ticker's contribution, the attribution, the open positions), which the frozen simulators got wrong."""
+    def part(record: dict[str, Any]) -> dict[str, Any]:
+        r = comparable(record)
+        out = {k: r[k] for k in TRADING}
+        # two summary figures are read off the open positions, and so off the price a holding without one is marked at
+        out["summary"] = {k: v for k, v in out["summary"].items() if k not in ("unrealized_pnl", "win_rate")}
+        return out
+
+    return difference(part(new), part(old))
+
+
+def no_money(record: dict[str, Any]) -> bool:
+    """Did the frozen simulators make a trade of no money here (a value that rounds to $0.00)? The engine does not."""
+    return any(t["value"] < 0.005 for t in record["trades"])
+
+
 CARRY_ADDED = ("dividends_status",)
 """Keys a carried record's step has that the frozen simulators' never had."""
 
@@ -309,4 +345,12 @@ CARRY_ADDED = ("dividends_status",)
 def exact(x: Any) -> Any:
     """Any result (a carried record's days, a saved account) as plain values with every digit kept, without the keys
     added since the simulators were frozen."""
-    return _plain({k: v for k, v in x.items() if k not in CARRY_ADDED} if isinstance(x, dict) else x)
+    if not isinstance(x, dict):
+        return _plain(x)
+    out = _plain({k: v for k, v in x.items() if k not in CARRY_ADDED})
+    state = out.get("state")
+    if isinstance(state, dict) and isinstance(state.get("last_px"), dict):
+        # the engine forgets the price remembered for a holding once it is sold; the frozen simulators kept it for ever
+        held = {h["ticker"] for h in state.get("positions") or []}
+        state["last_px"] = {k: v for k, v in state["last_px"].items() if k in held}
+    return out

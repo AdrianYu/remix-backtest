@@ -206,3 +206,80 @@ def test_submit_takes_an_order_and_a_time():
     a.phase = "open"
     assert b.submit(Order("AAA", "sell", "exit"), 11.0, D2) is True
     assert a.trades[-1]["at"] == "open" and "time" not in a.trades[-1]
+
+
+# ------------------------------------------------------------------ what the broker remembers, and the half-cent floor
+
+def test_a_buy_remembers_the_market_price_it_traded_at_not_the_price_paid():
+    a, b = broker()
+    b.buy(D1, "AAA", 100.0, "entry", qty=1)
+    # paid 100 x 1.0005 = 100.05, but the market price was 100
+    assert a.last_px == {"AAA": 100.0} and a.positions["AAA"].avg_cost == pytest.approx(100.05)
+    b.buy(D2, "AAA", 104.0, "add", qty=1)
+    assert a.last_px == {"AAA": 104.0}
+    assert a.price_of("AAA", {}) == 104.0
+
+
+def test_a_partial_sell_remembers_its_market_price_and_a_full_sell_forgets_it():
+    a, b = broker()
+    b.buy(D1, "AAA", 100.0, "entry", qty=3)
+    b.sell(D2, "AAA", 90.0, "trim", qty=1)
+    assert a.last_px == {"AAA": 90.0}
+    b.sell(D2, "AAA", 95.0, "exit")
+    assert a.last_px == {}
+
+
+def test_a_rebought_ticker_starts_from_its_new_fill_not_an_earlier_holding_s_price():
+    a, b = broker(bps=0)
+    b.buy(D1, "AAA", 100.0, "entry", qty=1)
+    a.observe({"AAA": 150.0})
+    b.sell(D2, "AAA", 150.0, "exit")
+    b.buy(D2, "AAA", 120.0, "entry again", qty=1)
+    # no price later: valued at 120, the price it was just bought at, not the 150 of the earlier holding
+    assert a.price_of("AAA", {}) == 120.0
+
+
+def test_a_buy_worth_just_under_half_a_cent_is_not_made():
+    a, b = broker(cash=10.0, bps=0)
+    # 0.0049 units at 1.00 = 0.0049 < 0.005
+    assert b.buy(D1, "AAA", 1.0, "entry", qty=0.0049) is False
+    assert b.buy(D1, "AAA", 1.0, "entry", spend=0.0049) is False
+    assert a.positions == {} and a.trades == [] and a.cash == 10.0 and a.costs["price_penalty"] == 0.0 and a.last_px == {}
+
+
+def test_a_buy_worth_just_over_half_a_cent_is_made():
+    a, b = broker(cash=10.0, bps=0)
+    # 0.0051 units at 1.00 = 0.0051 >= 0.005; cash 10 - 0.0051 = 9.9949
+    assert b.buy(D1, "AAA", 1.0, "entry", qty=0.0051) is True
+    assert a.positions["AAA"].qty == 0.0051 and a.cash == pytest.approx(9.9949)
+    assert a.trades[-1]["value"] == 0.01  # 0.0051 rounds to a cent
+
+
+def test_the_half_cent_floor_counts_the_price_paid_with_the_penalty():
+    from remix_backtest.core.broker import MIN_BUY
+    assert MIN_BUY == 0.005
+    a, b = broker(cash=10.0, bps=100)  # rate 0.01
+    # 0.00496 x 1.00 x 1.01 = 0.0050096 >= 0.005: made, though the market value 0.00496 is under it
+    assert b.buy(D1, "AAA", 1.0, "entry", qty=0.00496) is True
+
+
+def test_dust_left_after_spending_all_the_cash_buys_nothing():
+    a, b = broker(cash=0.003, bps=0)
+    assert b.buy(D1, "AAA", 1.0, "entry", spend=1_000.0) is False  # 0.003 of cash: under half a cent
+    assert a.trades == [] and a.cash == 0.003
+
+
+def test_a_sell_of_a_tiny_holding_still_goes_through():
+    a, b = broker(cash=0.0, bps=0)
+    a.positions["AAA"] = Position(qty=0.001, avg_cost=1.0, entry_date=D1, peak=1.0)
+    # 0.001 x 2.00 = 0.002, under half a cent, but a sell of any size is made
+    assert b.sell(D2, "AAA", 2.0, "exit") is True
+    assert a.positions == {} and a.cash == pytest.approx(0.002) and a.realized["AAA"] == pytest.approx(0.001)  # (2 - 1) x 0.001
+
+
+@pytest.mark.parametrize("price", [NAN, 0.0, -1.0])
+def test_a_buy_of_something_not_tradable_is_noted_even_without_a_price(price):
+    a, b = broker()
+    assert b.buy(D1, "index:SPX", price, "entry", spend=100.0) is False
+    assert a.refused == {"index:SPX": NOT_TRADABLE["index"]}
+    assert a.cash == 10_000.0 and a.trades == []

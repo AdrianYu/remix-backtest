@@ -188,7 +188,7 @@ Holdings at the end of the period:
 | `qty` | Shares. |
 | `avg_cost` | Average cost per share, penalty included. |
 | `entry_date` | When it was first bought. |
-| `mark_date`, `mark_price` | The last day and its closing price. If that day has no price, the average cost is used. |
+| `mark_date`, `mark_price` | The last day and its closing price. If the holding has no price that day, the last price seen for it since it was bought: the price the account's value uses. |
 | `pnl` | `(mark_price - avg_cost) × qty`. |
 
 ## `pending_orders`
@@ -321,8 +321,8 @@ The receipt carries the revision that computed it in `engine.revision`. The pack
 
 | Constant | Where | Current value | Meaning |
 |---|---|---|---|
-| `ENGINE_REV` | `backtest/engine.py` | 4 | Raised when a change alters the numbers a daily backtest produces. |
-| `INTRADAY_REV` | `backtest/intraday.py` | 2 | The same for five-minute backtests, so they can be re-run without touching daily results. |
+| `ENGINE_REV` | `backtest/engine.py` | 5 | Raised when a change alters the numbers a daily backtest produces. |
+| `INTRADAY_REV` | `backtest/intraday.py` | 3 | The same for five-minute backtests, so they can be re-run without touching daily results. |
 | `WINDOW_REV` | `backtest/engine.py` | 4 | The revision at which the standard verification period last changed (from one year to five). |
 
 The code's docstrings describe how an application that stores results uses them: a published result records the revision that produced it, and is computed again, on the same period, when the revision differs. A result produced before `WINDOW_REV` is computed again on the current standard period instead. What each revision changed is listed in [how-a-backtest-is-computed.md](how-a-backtest-is-computed.md#engine-revisions).
@@ -346,6 +346,6 @@ The code's docstrings describe how an application that stores results uses them:
 
 When there is no new day, `days`, `trades` and the other lists are empty, `open_positions` and `pending_orders` are `null`, `state` is returned unchanged, and `node_outputs` and `benchmark_dividends` are absent (`dividends_status` is present).
 
-`state` holds the cash; the holdings in the order they were bought, each with its share count, average cost, entry date and highest close since buying; the last price each holding was valued at; each ticker's realised profit and dividends so far; and the orders already decided for the next open. `state: None` and `after: None` start a new record. `stop` ends the run at the first day on or after it. Five-minute strategies cannot be carried this way; `run_backtest` raises `ValueError`.
+`state` holds the cash; the holdings in the order they were bought, each with its share count, average cost, entry date and highest close since buying; the last price seen for each holding; each ticker's realised profit and dividends so far; and the orders already decided for the next open. `state: None` and `after: None` start a new record. `stop` ends the run at the first day on or after it. Five-minute strategies cannot be carried this way; `run_backtest` raises `ValueError`.
 
 Why a record carried forward one day at a time equals one unbroken run is explained in [how-a-backtest-is-computed.md](how-a-backtest-is-computed.md#carrying-a-record-forward).
