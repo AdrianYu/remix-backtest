@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from remix_backtest.backtest import BacktestParams, run_backtest
-from remix_backtest.backtest.engine import _schedule_dates
+from remix_backtest.backtest.rules import schedule_dates
 from remix_backtest.backtest.metrics import MIN_ANNUAL_BARS, periods_per_year, summarize
 from remix_backtest.backtest.receipts import ReceiptStore
 from remix_backtest.data.provider import Bars
@@ -119,7 +119,7 @@ def test_a_calendar_with_weekends_is_annualised_over_365_days():
 
 def test_every_two_weeks_from_a_midweek_start_buys_on_the_first_day_of_every_second_week():
     dates = pd.bdate_range("2024-01-03", "2024-03-29")  # starts on a Wednesday
-    got = sorted(_schedule_dates(dates, "every_2_weeks"))
+    got = sorted(schedule_dates(dates, "every_2_weeks"))
     assert got[0] == pd.Timestamp("2024-01-03")  # the window's first week
     assert all(d.weekday() == 0 for d in got[1:])  # then Mondays, the first trading day of the week
     assert {(b - a).days for a, b in zip(got[1:], got[2:])} == {14}

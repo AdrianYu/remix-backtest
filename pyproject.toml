@@ -1,6 +1,6 @@
 [project]
 name = "remix-backtest"
-version = "0.2.0"
+version = "0.3.0"
 description = "A backtest engine for trading strategies written as graphs of typed operators: a daily and a five-minute simulator, and a receipt behind every number"
 readme = "README.md"
 license = "Apache-2.0"

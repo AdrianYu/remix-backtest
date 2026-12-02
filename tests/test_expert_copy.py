@@ -227,7 +227,7 @@ def test_a_ticker_is_held_only_when_the_price_source_confirms_the_same_company(t
 
 
 def test_a_filing_the_record_learns_of_a_day_late_is_traded_a_day_late_not_skipped():
-    """Decision 117. A paper record adds each day once and never redoes it. If the list of filings was fetched before a
+    """A paper record adds each day once and never redoes it. If the list of filings was fetched before a
     filing was accepted, the evening that should have acted on it does not see it; the next evening does. The copy must
     then trade, one day late, even though by then the weights did not change between those two days."""
     import json as _json

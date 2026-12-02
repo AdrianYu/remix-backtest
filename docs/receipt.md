@@ -59,6 +59,10 @@ Every receipt, daily or five-minute, has these keys:
 | `robustness` | object | The "second half alone" check and the backtest count. |
 | `warnings` | list of strings | Anything the reader of the numbers should know. |
 | `cache` | object or null | Node cache hits and misses, when a cache was passed in. Diagnostic only. |
+| `receipt_version` | integer | The format of the receipt: 2. (A receipt without this key is from before the simulation core and has none of the three keys below.) |
+| `engine` | object | The code that computed the receipt. See below. |
+| `instruments` | object | What each of the strategy's tickers is. See below. |
+| `costs` | object | The dollars each kind of trading cost took over the run. See below. |
 
 The store keeps the receipt in memory. If the store was given a folder, or the `REMIX_RECEIPTS_DIR` environment variable is set, it also writes `<receipt_id>.json` there.
 
@@ -68,7 +72,7 @@ The store keeps the receipt in memory. If the store was given a folder, or the `
 |---|---|
 | `start`, `end`, `initial_cash`, `benchmark` | As requested. |
 | `benchmark_label` | The benchmark in words, from `backtest/benchmarks.py`, such as `"SPY, a fund that tracks the S&P 500, the broad US stock market"`. An unknown ticker is returned as itself. `null` with no benchmark. |
-| `dividends` | `"paid"`: cash dividends were paid into the account on their ex-dividend dates and the benchmark reinvested its own. `"none"`: the data provider has no dividend records. In the code, `"paid"` needs a provider with a `get_dividends` method whose `history` attribute is absent or not `None`; in a daily backtest, dividends actually found also give `"paid"`. |
+| `dividends` | `"paid"`: cash dividends were paid into the account on their ex-dividend dates and the benchmark reinvested its own. `"none"`: the data provider has no dividend records. `"unavailable"`: the provider was asked and did not answer, so none were paid in this run; a `DIVIDENDS_UNAVAILABLE` warning says so. In the code, `"paid"` needs a provider with a `get_dividends` method whose `history` attribute is absent or not `None`; dividends actually found also give `"paid"`. |
 | `bar` | Five-minute strategies only: `"5m"`. |
 | `session` | Five-minute strategies only: `"exchange"` for stocks and funds, `"around_the_clock"` for coins (every day, UTC time, no close). |
 
@@ -280,9 +284,32 @@ Plain-text lines. The ones the engine writes:
 | `EXPERT_OPTIONS` | The filings list option positions; a copy holds shares only. |
 | `EXPERT_NO_PRICES` | Some of an investor's holdings have no price history; the rest is copied in the same proportions. |
 | `EXPERT_ENDED` | A holding stopped trading during the period; it is held at its last price until a later filing drops it. |
+| `NOT_TRADABLE` | The strategy tried to buy something that cannot be bought (an index, a bond yield). Names the ticker and the reason. Nothing of it was bought. |
+| `DIVIDENDS_UNAVAILABLE` | The data provider did not answer when asked for dividends, so the run paid none. Returns of anything that pays dividends are understated. |
 | `The test starts on ...` | The first simulated day is more than 7 days after `start`, because prices for something the strategy needs begin later. The figures cover the shorter period. |
 
 When a record is carried forward and a holding's price history has been restated by a share split, a warning says the holding's share count and cost were restated and its value is unchanged.
+
+## `engine`, `instruments`, `costs`
+
+`engine` says which code computed the receipt:
+
+| Key | Meaning |
+|---|---|
+| `package`, `version` | `"remix-backtest"` and its version. |
+| `commit` | The commit of this repository the package was installed from, when it was installed from a pinned commit; otherwise `null`. See `remix_backtest.build_info()`. |
+| `revision` | `ENGINE_REV` for a daily receipt, `INTRADAY_REV` for a five-minute one: the revision of the arithmetic (see "Revision numbers"). |
+
+`instruments` has one entry for each ticker the strategy names (not the benchmark):
+
+| Key | Meaning |
+|---|---|
+| `kind` | `share` (a stock or an exchange-traded fund), `coin`, `commodity`, `currency`, `mutual_fund`, `index` or `yield`, read from the ticker's prefix. |
+| `currency` | What its price is in: `"USD"`. |
+| `session` | `"exchange"` or `"around_the_clock"` (coins). |
+| `tradable` | `false` for an index and a bond yield, with `why_not` giving the reason. |
+
+`costs` has one entry for each kind of cost. Today there is one: `price_penalty`, the dollars the price penalty took over the whole run (for each trade, quantity × market price × the penalty rate).
 
 ## `cache`
 
@@ -290,7 +317,7 @@ When a record is carried forward and a holding's price history has been restated
 
 ## Revision numbers
 
-The receipt does not carry a revision number. The package defines three constants for callers that store results:
+The receipt carries the revision that computed it in `engine.revision`. The package defines three constants for callers that store results:
 
 | Constant | Where | Current value | Meaning |
 |---|---|---|---|
@@ -314,9 +341,10 @@ The code's docstrings describe how an application that stores results uses them:
 | `node_outputs` | As in a receipt, over the whole period. |
 | `closes` | The benchmark's closing price on each new day. |
 | `benchmark_dividends` | The benchmark's dividends per share on the new days. |
-| `warnings` | Look-ahead warnings and any share-split restatement. |
+| `warnings` | Look-ahead warnings, any share-split restatement, `NOT_TRADABLE` and `DIVIDENDS_UNAVAILABLE`. |
+| `dividends_status` | `"paid"`, `"none"` or `"unavailable"`, as `params.dividends` in a receipt. On `"unavailable"` the new days were simulated without dividends: an application that keeps each day once should not keep these, and should ask again later. |
 
-When there is no new day, `days`, `trades` and the other lists are empty, `open_positions` and `pending_orders` are `null`, `state` is returned unchanged, and `node_outputs` and `benchmark_dividends` are absent.
+When there is no new day, `days`, `trades` and the other lists are empty, `open_positions` and `pending_orders` are `null`, `state` is returned unchanged, and `node_outputs` and `benchmark_dividends` are absent (`dividends_status` is present).
 
 `state` holds the cash; the holdings in the order they were bought, each with its share count, average cost, entry date and highest close since buying; the last price each holding was valued at; each ticker's realised profit and dividends so far; and the orders already decided for the next open. `state: None` and `after: None` start a new record. `stop` ends the run at the first day on or after it. Five-minute strategies cannot be carried this way; `run_backtest` raises `ValueError`.
 

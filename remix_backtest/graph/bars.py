@@ -1,4 +1,4 @@
-"""What depends on a strategy's bar size and on the market its tickers trade on (decisions 90 and 93)."""
+"""What depends on a strategy's bar size and on the market its tickers trade on."""
 from __future__ import annotations
 
 from typing import Any

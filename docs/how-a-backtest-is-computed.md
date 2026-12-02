@@ -2,7 +2,7 @@
 
 A backtest is a simulation of a strategy's rules on past prices. This page states the rules that decide every number in a receipt, in the order a reader tends to ask about them: what a rule may know and when, when a trade fills and at what price, what it costs, how cash and dividends are handled, what the strategy is compared with, and how the five-minute simulator differs. The receipt's fields are described in [receipt.md](receipt.md) and the strategy document in [strategy-format.md](strategy-format.md).
 
-The code is in `remix_backtest/backtest/engine.py` (daily strategies), `remix_backtest/backtest/intraday.py` (five-minute strategies) and `remix_backtest/backtest/metrics.py` (the summary figures).
+The code that moves money is in `remix_backtest/core/` (the account, the broker, the clock) and `remix_backtest/backtest/rules/` (one file per execution style). `remix_backtest/backtest/engine.py` and `intraday.py` run a daily and a five-minute backtest and assemble the receipt; `remix_backtest/backtest/metrics.py` computes the summary figures.
 
 ## The steps of a daily backtest
 
@@ -11,6 +11,18 @@ The code is in `remix_backtest/backtest/engine.py` (daily strategies), `remix_ba
 3. Evaluate the whole graph once, over every fetched day, in dependency order. Each node's output is a table with one row per day.
 4. Simulate the account day by day, from the first trading day on or after `start` to `end`. Only these days appear in the receipt.
 5. Compute the benchmark, the summary figures and the "second half alone" check, and store the receipt.
+
+## The simulation core
+
+Every backtest, daily or five-minute, in every execution style, moves money through the same three pieces of code (`remix_backtest/core/`). An execution style only decides what to buy and sell; it never changes cash or a holding itself.
+
+- **The instrument** (`instruments.py`) says what a ticker is: a share (a stock or an exchange-traded fund), a coin, a commodity, a currency, a mutual fund, an index or a bond yield, read from the ticker's prefix (`crypto:BTC`, `index:SPX`; no prefix is a share). Everything that can be traded is traded the same way today: in units, paid for in full, in US dollars. An index and a bond yield are numbers, not things one can own: an order to buy one is refused, and the receipt says so in a `NOT_TRADABLE` warning. They can still be read as signals.
+- **The broker** (`broker.py`) turns an order into a trade. An order fills in full, at the price of the moment the rule trades at (an open, a close, a level inside a bar), with the price penalty applied. A missing, zero or negative price fills nothing. A buy is never larger than the cash on hand.
+- **The account** (`account.py`) holds the cash and the holdings at average cost, and writes down every trade, dividend and deposit, each ticker's realised profit, and the dollars each cost has taken.
+
+One loop (`loop.py`) walks the bars in order and gives the execution style its turn at three moments of each bar, and only there: the open (orders decided on an earlier bar are filled), inside the bar (a stop or a target that rests in the market, five-minute strategies only), and the close (the rule reads what the graph says for this bar, decides, and fills what it trades at the close). Before the first bar of a day, dividends due that day are paid. After each bar the account is valued at its closing prices.
+
+How this code is tested is at the end of this page.
 
 ## What a rule may know, and when
 
@@ -162,7 +174,7 @@ Every fill pays a price penalty, `slippage_bps`, standing in for real-world trad
 - A buy pays `price × (1 + slippage_bps / 10000)`.
 - A sell receives `price × (1 − slippage_bps / 10000)`.
 
-The trade record's `price` is the price after the penalty.
+The trade record's `price` is the price after the penalty. The dollars the penalty took over the whole run are in the receipt's `costs.price_penalty`.
 
 With `fractional: true` (the default), any number of shares can be bought. With `fractional: false`, share counts are rounded down to whole shares.
 
@@ -179,7 +191,7 @@ Prices from `AlpacaProvider` are adjusted for splits and spin-offs, not for divi
 - The cash stays in the account until the strategy's own rules spend it.
 - Each payment is listed in the receipt's `dividends`, and each ticker's dividends are part of its `attribution` and `contribution`.
 
-If the provider has no `get_dividends`, nothing is paid and the receipt's `params.dividends` is `"none"`. If asking for dividends fails, the backtest goes on without them; when the provider normally has dividend records, `params.dividends` still says `"paid"` in that case. That is a known gap: the receipt should say the records were missing.
+If the provider has no `get_dividends`, nothing is paid and the receipt's `params.dividends` is `"none"`. If asking for dividends fails, the backtest goes on without them and says so: `params.dividends` is `"unavailable"` and the receipt carries a `DIVIDENDS_UNAVAILABLE` warning. A record being carried forward returns the same status, so the application keeping it can wait and try again instead of keeping a day without its dividends.
 
 ## The benchmark
 
@@ -257,7 +269,7 @@ A record carried forward this way makes exactly the trades and values of one unb
 
 - The graph is evaluated over the whole period every time, as in an unbroken run; only the simulation starts late.
 - The state keeps numbers exactly, not rounded: cash, each holding's shares, average cost, entry date and highest close, the last price each holding was valued at, each ticker's realised profit and dividends so far, and the orders decided for the next open.
-- Holdings are kept in the order they were bought, because the simulators go through holdings in that order, and it decides which is sold first.
+- Holdings are kept in the order they were bought, because the execution styles go through holdings in that order, and it decides which is sold first.
 - Schedules are taken from the record's whole calendar, not from the days being added: rebalance days, purchase days and the record's "first day" are the record's.
 - For `on_change`, the weights last traded to are part of the state.
 
@@ -292,6 +304,16 @@ A later change added `exit_same_close` (day trades) without raising the revision
 
 A later change added coins without raising the revision, because no stored strategy traded coins on five-minute bars.
 
+The simulation core (December 2026) replaced two separate simulators without raising either revision: every record it produces is the one the old code produced, which the tests below check. Three things changed that are not numbers of an existing record: an order to buy an index or a bond yield is refused; a zero or negative price is treated as missing wherever a trade would be made (before, a few paths would have traded at it); and tickers whose contributions are exactly equal are listed in alphabetical order (before, in no fixed order).
+
+## How the simulation is tested
+
+- **Against the code it replaced.** The two simulators as they stood before the core are kept whole in `tests/frozen/`. `tests/test_core_matches_frozen.py` builds strategies, price histories with holes in them, dividends and periods from seeds, runs each through both, and requires the same record to the last digit: whole, carried forward a few days at a time (each side also starting from the account the other saved), and one five-minute session at a time as a live record is kept. Set `REMIX_MATCH_CASES` to run more cases than the default sample.
+- **By hand.** `tests/test_core_by_hand.py` holds small scenarios whose every trade and value is worked out in comments; `tests/test_core_account.py`, `test_core_broker.py`, `test_core_instrument.py` and `test_core_clock_and_loop.py` do the same for each piece of the core.
+- **By what must always be true.** `tests/test_core_invariants.py` replays each record's trades in a separate ledger and checks, among other things, that cash never goes below zero, that nothing is sold that is not held, that each day's value is cash plus holdings at that day's prices, and that the tickers' contributions add up to the profit.
+- **Against formulas.** `tests/test_core_against_formulas.py` compares three strategies simple enough to have a closed form with that form.
+- **Against a second engine.** `tests/test_crosscheck_second_engine.py` runs six simple strategies through backtrader, in a separate process, and requires the same trades on the same days and the same daily value to the cent, with the price penalty off and on. backtrader is not a dependency of this package (its licence is GPL-3.0); the test is skipped when it is not installed.
+
 ## Known limits
 
 These are stated in the code:
@@ -300,8 +322,11 @@ These are stated in the code:
 - The look-ahead check samples 5 dates; it suggests look-ahead, it does not prove its absence. Public operators are not checked; they are written to be causal.
 - The "second half alone" check is not out-of-sample evidence. There is no parameter-sensitivity check yet.
 - Daily stops and targets are checked on closing prices only.
-- If a provider that has dividend records fails to answer, the backtest runs without dividends and the receipt does not say so.
 - In a five-minute bar that holds both a stop and a target, the stop is assumed to come first.
+- A buy can be made with no money. After a buy that spends all the cash, a remainder far below a cent (floating-point dust) can still "buy" a vanishing quantity when another buy is due and a slot is free. The record then lists a trade of 0 shares, and under `execution.entry_exit` that holding takes a slot, so a later real buy can be refused. It needs free slots and no cash at the same time (`sizing: fixed_cash` above the cash per slot, for one). The tests that show it are marked as expected failures (`tests/test_core_by_hand.py`, `tests/test_core_invariants.py`).
+- A holding with no closing price on a day is treated three ways. The account's value carries the last price it was valued at. Its line in `contribution` counts no unrealised profit that day, so the contributions do not add up to the profit on that day. `open_positions` marks it at its cost when the day is the last one. A closing price of zero is carried over by the value, and taken at face value by the other two. Expected failures in `tests/test_core_account.py` show it.
+- Under `execution.accumulate` with fills at the next open, a holding that is being sold and has no closing price on a scheduled day makes that day's budget undefined, so nothing is bought on it (and with `fractional: false` the run stops with an error).
+- A daily strategy that values the account at an open remembers those opening prices as the last ones each holding was valued at; a five-minute strategy does not. The two differ only when a bar has an open and no close.
 - There is no dependable five-minute volume for coins, so volume-based rules are refused for them.
 - A copy of an investor's filings is always a few months behind, and holds only the US-listed shares it can map.
 - The node cache is held in memory, per process.

@@ -17,7 +17,8 @@ A backtest is a simulation of rules on past prices. It is not a forecast, and no
 | `remix_backtest/schema.py` | The strategy document: nodes, edges, the data types that flow along edges |
 | `remix_backtest/operators/` | The building blocks: universes, price and macro sources, transforms, signals, portfolio weights, and the execution rules |
 | `remix_backtest/graph/` | Validation, evaluation in dependency order with a per-node cache, the check that a rule cannot see the future, edits and diffs |
-| `remix_backtest/backtest/` | The daily simulator, the five-minute simulator, the metrics, and the receipt |
+| `remix_backtest/core/` | The simulation core, shared by every backtest: what an instrument is, the broker that turns an order into a trade and its costs, the account, and the one clock that walks the bars |
+| `remix_backtest/backtest/` | The execution styles (`rules/`), the daily and five-minute runners, the metrics, and the receipt |
 | `remix_backtest/explain/` | A plain-English description of what a strategy does, generated from its graph |
 | `remix_backtest/data/` | The data provider interface; a synthetic provider; clients for Alpaca, FRED and SEC 13F filings; a provider built on those three |
 
@@ -86,7 +87,8 @@ strategy that trades on a small price difference can then come out differently.
 
 `remix_backtest.build_info()` returns the package version and, when the package was installed from this repository at
 a pinned commit, that commit. An application that shows numbers computed by this engine can pin a commit and show it
-beside them, so a reader can open the exact code that produced them.
+beside them, so a reader can open the exact code that produced them. Every receipt carries the same facts in its `engine`
+key, with the revision of the arithmetic.
 
 ## How the numbers are computed
 
