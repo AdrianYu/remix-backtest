@@ -85,10 +85,15 @@ strategy that trades on a small price difference can then come out differently.
 
 ## Which code produced a number
 
-`remix_backtest.build_info()` returns the package version and, when the package was installed from this repository at
-a pinned commit, that commit. An application that shows numbers computed by this engine can pin a commit and show it
-beside them, so a reader can open the exact code that produced them. Every receipt carries the same facts in its `engine`
-key, with the revision of the arithmetic.
+`remix_backtest.build_info()` returns the package version and the commit of this repository the package was cut from.
+An application that shows numbers computed by this engine can pin a commit and show it beside them, so a reader can
+open the exact code that produced them. Every receipt carries the same facts in its `engine` key, with the revision
+of the arithmetic.
+
+The commit travels inside the package: a copy that comes out of a commit's archive (the `archive/<commit>.zip`
+download, or a wheel built from it) has the commit written into `remix_backtest/_commit.py` by git itself. So an
+application can ship the engine as a file inside its own release and still say which commit it runs. From a plain
+checkout or an editable install the commit is not known and is reported as `None`.
 
 ## How the numbers are computed
 
